@@ -1,7 +1,7 @@
 # AbleShare
 
 Real-time collaborative editing of one Ableton Live 12 set between friends, peer to peer. The host's own PC is the
-server: no cloud service, no accounts. Windows first.
+server.
 
 > **Status:** work in progress. Phases 1–4 are built, pass their offline tests and are confirmed in Live (Phase 4
 > with the test guest on one PC; a test across two networks is still to do). See [Progress](#progress).
