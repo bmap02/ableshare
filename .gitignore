@@ -1,0 +1,23 @@
+# Python build output
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# Editors and OS
+.vscode/
+.idea/
+.claude/
+*.swp
+Thumbs.db
+.DS_Store
+
+# Local notes about other products (kept out of the repo)
+docs/sameset-notes.md
+
+# Live sets and runtime files that may end up here while testing
+*.als
+*.alc
+Backup/
+*.log

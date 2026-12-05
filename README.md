@@ -1,0 +1,222 @@
+# AbleShare
+
+Real-time collaborative editing of one Ableton Live 12 set between friends, peer to peer. The host's own PC is the
+server: no cloud service, no accounts. Windows first.
+
+> **Status:** work in progress. Phases 1–4 are built and pass their offline tests; Phases 1–3 are confirmed in Live;
+> Phase 4 (two PCs) is ready for its first real test. See [Progress](#progress).
+
+---
+
+## How it works
+
+```
+ Ableton Live                     Companion app (Python 3)                  Other peers
+┌──────────────────┐  TCP 127.0.0.1   ┌──────────────────────┐  iroh / QUIC   ┌──────────────┐
+│ Remote Script    │◄────────────────►│ Live link · Bridge   │◄──────────────►│ companion    │
+│ "AbleShare"      │  JSON lines +    │ Session (host/guest) │  invite ticket │ (+ its Live) │
+│ watch · apply    │  per-launch token│                      │  host approves │              │
+└──────────────────┘                  └──────────────────────┘                └──────────────┘
+```
+
+- **Remote Script** (`remote_script/AbleShare`, runs inside Live's Python 3.11): watches the set and applies
+  incoming edits. Live's listeners are only hints; the truth is a diff against an in-memory model, so applying a
+  remote edit is never echoed back. Work is capped per display tick and every exception is caught.
+- **Companion** (`companion/`, Python 3.11+): bridges Live and the network.
+  - **Live link**: newline-delimited JSON over TCP on `127.0.0.1`, on a random port. The companion writes the port
+    and a fresh random token to `%APPDATA%\AbleShare\session.json`; the script must send that token first.
+  - **Peers**: [iroh](https://iroh.computer) QUIC connections dialled with an invite ticket. The host approves each
+    joiner. Connections go direct when possible, otherwise through n0's public relays, or your own relay.
+- **Sync**: the host stamps every edit with an increasing sequence number and relays it to everyone.
+
+### Conflict rules
+1. The host's sequence number orders all edits; for anything edited twice, the higher number wins everywhere.
+2. While my own edit to something is not yet stamped by the host, incoming edits to that same thing are skipped
+   (mine will be stamped later and win anyway, so this avoids flicker). Notes are checked one note at a time.
+3. Creates are never dropped.
+4. A delete beats edits: an edit to something that no longer exists is ignored.
+
+### IDs
+Every track, device, MIDI clip and new note gets an ID like `kngm.x7q2mz`: the creating install's peer ID plus
+random characters. Track IDs, and each track's device and clip IDs, are saved inside the set, so they survive
+moving things, saving and reopening. Duplicated tracks get fresh IDs.
+
+---
+
+## Requirements
+
+- Windows 10/11, Ableton Live 12 (tested with 12.1)
+- Python 3.11 or newer on each PC ([python.org](https://www.python.org/downloads/)), with "Add to PATH" ticked
+
+## Install
+
+```powershell
+git clone https://github.com/bmap02/ableshare.git
+cd ableshare
+python -m pip install -r requirements.txt
+```
+
+Make Live see the Remote Script by linking it into your User Library (adjust the path if your User Library is
+elsewhere):
+
+```powershell
+cmd /c mklink /J "$env:USERPROFILE\Documents\Ableton\User Library\Remote Scripts\AbleShare" "$PWD\remote_script\AbleShare"
+```
+
+Then in Live: **Settings → Link, Tempo & MIDI → Control Surface → AbleShare** (Input/Output: None).
+Restart Live after updating AbleShare so it loads the new script.
+
+## Use
+
+### Two PCs (current phase)
+1. **Host**: save the set. Copy the `.als` and its samples to the guest's PC; both open it in Live.
+   (Phase 6 will send the set automatically.)
+2. **Host**:
+   ```powershell
+   python -m companion host --name Alice
+   ```
+   It prints an invite ticket (also saved in `%APPDATA%\AbleShare\invite.txt`). Send it to the guest.
+3. **Guest**:
+   ```powershell
+   python -m companion join <ticket> --name Bob
+   ```
+4. **Host**: answer `y` to `Bob (peer …) wants to join. Approve? [y/n]`.
+5. Edit away: tempo, track mute/volume/pan, device parameters and MIDI notes sync both ways.
+   The guest's console shows `connected to the host: direct|relay, ping N ms`.
+
+If the host quits, the session ends for everyone. Windows may ask to let Python through the firewall the first time.
+
+### Solo (testing one PC)
+```powershell
+python -m companion
+```
+Every edit you make in Live is logged as `Live op: …`. Typing an op as one line of JSON sends it to Live as if a
+collaborator made it, for example:
+
+```json
+{"op":"song.set","prop":"tempo","value":128}
+{"op":"mixer.set","track":"<track id>","param":"volume","value":0.5}
+{"op":"param.set","device":"<device id>","index":1,"value":0.25}
+{"op":"notes.edit","clip":"<clip id>","add":[{"id":"N99","pitch":60,"start":0,"dur":1}],"modify":[],"remove":[]}
+```
+Copy IDs from the `Live op:` lines. Live should change and nothing should be logged back.
+
+### Settings
+`%APPDATA%\AbleShare\config.json` (optional):
+
+```json
+{"name": "Alice", "relay": "default"}
+```
+`relay`: `"default"` (n0's public relays), `"disabled"` (direct connections only), or the `https://` URL of your own
+iroh relay. Command-line `--name` and `--relay` override it.
+
+Files in `%APPDATA%\AbleShare`: `peer_id` (this install's short ID), `node_key` (its iroh identity — keep private),
+`session.json` (Live link port and token, while the companion runs), `invite.txt`, `companion.log`.
+
+### Checking the Remote Script
+Live's log shows what the script is doing:
+
+```powershell
+Select-String -Path "$env:APPDATA\Ableton\Live 12*\Preferences\Log.txt" -Pattern "AbleShare:" | Select-Object -Last 10
+```
+At startup it logs `started vX`, `probe: …` (which Live objects can store IDs) and `peer …, watching N tracks`.
+
+---
+
+## Development
+
+```powershell
+python -m unittest discover -s tests -v
+```
+All tests run offline without Ableton: `tests/fakelive` is a fake `Live` module whose listeners fire late (like
+Live's) and whose values are rounded and clamped like Live's. `tests/test_iroh.py` uses real iroh connections on
+this PC with relays turned off.
+
+| Path | What |
+|---|---|
+| `remote_script/AbleShare/surface.py` | Control surface: ties the link, watcher and applier to Live's display tick |
+| `remote_script/AbleShare/link.py` | Non-blocking TCP client to the companion |
+| `remote_script/AbleShare/model.py` | In-memory model of the set, stable IDs, notes |
+| `remote_script/AbleShare/watcher.py` | Listeners → dirty keys → diffs → ops |
+| `remote_script/AbleShare/applier.py` | Applies incoming ops within a time budget, without echo |
+| `remote_script/AbleShare/rules.py` | Conflict rules (shared with the companion) |
+| `remote_script/AbleShare/ids.py` | Peer ID and ID generation |
+| `companion/live_link.py` | Token-checked local server for the Remote Script |
+| `companion/bridge.py` | Between Live and the session; acknowledgements |
+| `companion/session.py` | Host sequencer and guest session |
+| `companion/net.py` | iroh transport |
+| `companion/config.py` | Settings, peer ID, node key |
+| `tests/` | Offline tests and the fake Live |
+
+The Remote Script must stay compatible with Live's Python 3.11 and use only the standard library.
+
+### Message formats
+
+Live link (both directions, one JSON object per line):
+```json
+{"type":"hello","token":"…","proto":1,"peer":"kngm","script":"0.4.0","live":"12.1.0"}
+{"type":"welcome","proto":1,"companion":"0.4.0"}
+{"type":"ops","ops":[{"op":"mixer.set","track":"kngm.x7q2mz","param":"volume","value":0.8,"lseq":13}]}
+{"type":"ops","ops":[…edits by others…],"acked":13}
+{"type":"issues","issues":[{"op":{…},"error":"…"}]}
+{"type":"ping","t":…}  {"type":"pong","t":…}
+```
+
+Between companions (iroh, ALPN `ableshare/1`):
+```json
+{"type":"join","proto":1,"peer":"kngm","name":"Bob"}
+{"type":"welcome","seq":100,"host":{"peer":"a7cd","name":"Alice"},"peers":[…]}   or   {"type":"refused","reason":"…"}
+{"type":"submit","ops":[{…,"lseq":13}]}
+{"type":"ops","ops":[{…,"lseq":13,"by":"kngm","seq":101}]}
+{"type":"roster","peers":[…]}
+{"type":"bye","reason":"…"}
+```
+
+Ops: `song.set` (tempo), `track.set` (mute), `mixer.set` (volume, pan), `param.set` (device parameter by index),
+`notes.edit` (add / modify / remove notes by note ID).
+
+### Security notes
+- The Live link only listens on `127.0.0.1`, on a random port, and requires the per-launch token as its first
+  message; browsers and other programs without the token are refused. There is no code-execution command.
+- Peers are identified by their iroh node key (authenticated by QUIC). Only joiners the host approved can send edits.
+- The host validates every op, never trusts sequence numbers or authorship sent by peers, and limits each peer to
+  200 ops per second.
+
+---
+
+## Progress
+
+| Phase | What | Status |
+|---|---|---|
+| 1 | Skeleton: Remote Script ↔ companion over authenticated TCP, fake-Live test harness | ✅ built, tested in Live |
+| 2 | Watching + echo guard: tempo, volume/pan/mute, device parameters, MIDI notes | ✅ built, tested in Live |
+| 3 | Stable IDs surviving reordering, save and reload; peer-prefixed IDs | ✅ built, tested in Live |
+| 4 | Two PCs syncing: host sequencer, conflict rules, iroh, join approval | 🔶 built, offline tests pass; first two-PC test pending |
+| 5 | Structural ops: create/delete/rename tracks, devices and clips | ⏳ |
+| 6 | Joining mid-session: host sends the `.als` and samples over iroh | ⏳ |
+| 7 | Drift repair: per-track hashes, host resends a track on mismatch | ⏳ |
+| 8 | Per-user undo with inverse ops | ⏳ |
+| 9 | UI (host/join, approve, roster, direct/relay + ping, chat) and one-click installer | ⏳ |
+
+### Phase notes
+
+**Phase 1 — skeleton.** Companion listens on a random local port with a per-launch token in
+`%APPDATA%\AbleShare\session.json`; the script connects without ever blocking Live, pings every 5 s and reconnects
+after 15 s of silence. Fake Live harness for offline tests.
+
+**Phase 2 — watching and echo guard.** Listeners mark keys dirty; each tick re-reads them (10 ms budget) and diffs
+against the model. Applying a remote edit stores the value Live actually kept (Live rounds tempo, snaps
+parameters), so the late listener finds nothing to send. Macro-driven and automation-playing parameters are ignored.
+Confirmed in Live: local edits produce one op per tick; a typed tempo op changed Live with no echo.
+
+**Phase 3 — stable IDs.** `<peer>.<random>` IDs stored in each track's saved data; matching by Live object identity
+while running. Confirmed in Live: IDs survive moving and duplicating tracks and save/reopen; storing IDs adds nothing
+to Undo and doesn't mark an unchanged set as modified. Not yet confirmed in Live: device and clip IDs across reload
+(covered offline). IDs written to a set that is never saved are lost on reopen — save before sharing.
+
+**Phase 4 — two PCs.** Host sequencer and conflict rules, iroh transport, join approval, rate limits. Two bugs found
+by the tests and fixed: an acknowledgement applied before earlier queued ops let an older remote edit overwrite a
+newer local one; a refused joiner's connection closed before the refusal arrived.
+Known gaps: both PCs must open the same saved set; edits from others that arrive while your Live is disconnected
+are missed (Phase 7 repairs this); the session ends when the host leaves. Not yet covered: return tracks, master,
+devices inside racks.

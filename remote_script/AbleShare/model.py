@@ -1,0 +1,353 @@
+"""In-memory model of the parts of the set AbleShare syncs: the last state we know Live has.
+
+The watcher compares Live against this model to find local edits; the applier updates it right after every
+remote edit, so Live's late notification of that edit finds nothing new (the echo guard).
+
+Stable IDs
+- Every object gets "<peer>.<random>" (see ids.py) the first time this model sees it.
+- While Live runs, a rebuilt track matches its devices and clips to the old entries by Live object identity, so
+  reordering or inserting never shifts an ID, and unchanged entries (with their pending model state) are reused.
+- Across save and reload, IDs come back from the set itself: each track stores, under DATA_KEY, its own ID plus
+  the IDs of its devices (in order, with device type) and MIDI clips (by Session slot, and Arrangement start).
+- A track that arrives carrying an ID already in use (Duplicate, or copied from another set) gets a fresh one;
+  the track we already knew keeps it.
+- Notes keep their IDs while Live runs; on reload they are renumbered N0, N1... in start/pitch order.
+"""
+
+import json
+import math
+
+import Live
+
+from .ids import new_id
+
+DATA_KEY = "ableshare"
+
+# our note field -> Live's MidiNote attribute
+NOTE_FIELDS = (("pitch", "pitch"), ("start", "start_time"), ("dur", "duration"), ("vel", "velocity"), ("mute", "mute"),
+               ("prob", "probability"), ("vdev", "velocity_deviation"), ("rvel", "release_velocity"))
+NOTE_KEYS = tuple(key for key, _ in NOTE_FIELDS)
+NOTE_DEFAULTS = {"vel": 100.0, "mute": False, "prob": 1.0, "vdev": 0.0, "rvel": 64.0}
+NOTE_SPAN = 100000.0  # beats read per clip; notes beyond this are not synced
+START_TOLERANCE = 1e-6
+
+
+class Bad(ValueError):
+    """An incoming op that is malformed."""
+
+
+class Missing(Bad):
+    """An incoming op whose target doesn't exist here (e.g. deleted): ignored, so a delete beats edits."""
+
+
+def r(value):
+    """Normalise a Live value for comparison and sending."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        value = round(value, 6)
+        return 0.0 if value == 0 else value
+    return value
+
+
+def number(value, what="value"):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise Bad("%s must be a number" % what)
+    return float(value)
+
+
+def user_driven(param):
+    """False when Live, not a person, is moving the parameter: macro/modulator mapping or playing automation."""
+    try:
+        return bool(param.is_enabled) and param.automation_state != 1
+    except Exception:
+        return True
+
+
+def same(a, b):
+    """Live hands out a new Python wrapper on every read; == compares the underlying object."""
+    try:
+        return a == b
+    except Exception:
+        return a is b
+
+
+def find(entries, obj):
+    for entry in entries:
+        if same(entry.obj, obj):
+            return entry
+    return None
+
+
+def read_data(obj):
+    try:
+        raw = obj.get_data(DATA_KEY, None)
+        data = json.loads(raw) if isinstance(raw, str) else None
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def read_notes(clip):
+    notes = clip.get_notes_extended(0, 128, 0.0, NOTE_SPAN)
+    return {n.note_id: {key: r(getattr(n, attr)) for key, attr in NOTE_FIELDS} for n in notes}
+
+
+def note_value(key, value):
+    if key == "pitch":
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 127:
+            raise Bad("pitch must be 0-127")
+        return value
+    if key == "mute":
+        if not isinstance(value, bool):
+            raise Bad("mute must be true or false")
+        return value
+    return number(value, key)
+
+
+class ClipEntry(object):
+    """A MIDI clip's notes under shared note IDs mapped to this machine's Live note IDs."""
+
+    def __init__(self, cid, obj, new_note_id):
+        self.id, self.obj, self.new_note_id = cid, obj, new_note_id
+        self.notes, self.sid_of, self.live_of = {}, {}, {}
+        current = read_notes(obj)
+        for i, lid in enumerate(sorted(current, key=lambda lid: (current[lid]["start"], current[lid]["pitch"], lid))):
+            self._link("N%d" % i, lid, current[lid])
+
+    def _link(self, sid, lid, fields):
+        self.notes[sid], self.sid_of[lid], self.live_of[sid] = fields, sid, lid
+
+    def _unlink(self, sid):
+        self.notes.pop(sid, None)
+        self.sid_of.pop(self.live_of.pop(sid, None), None)
+
+    def diff(self):
+        """Compare Live's notes with the model; return a notes.edit op or None."""
+        current = read_notes(self.obj)
+        add, modify, seen = [], [], set()
+        for lid in sorted(current, key=lambda lid: (current[lid]["start"], current[lid]["pitch"])):
+            fields, sid = current[lid], self.sid_of.get(lid)
+            if sid is None:
+                sid = self.new_note_id(set(self.notes))
+                self._link(sid, lid, fields)
+                add.append(dict(fields, id=sid))
+            else:
+                changed = {k: v for k, v in fields.items() if self.notes[sid].get(k) != v}
+                if changed:
+                    self.notes[sid] = fields
+                    modify.append(dict(changed, id=sid))
+            seen.add(sid)
+        remove = [sid for sid in self.notes if sid not in seen]
+        for sid in remove:
+            self._unlink(sid)
+        if add or modify or remove:
+            return {"op": "notes.edit", "clip": self.id, "add": add, "modify": modify, "remove": remove}
+        return None
+
+    def apply(self, op):
+        """Apply a remote notes.edit, then store what Live actually holds for the notes it touched."""
+        add, modify, remove = op.get("add") or [], op.get("modify") or [], op.get("remove") or []
+        if not all(isinstance(x, list) for x in (add, modify, remove)):
+            raise Bad("add, modify and remove must be lists")
+        if not all(isinstance(m, dict) and isinstance(m.get("id"), str) for m in add + modify):
+            raise Bad("every added or modified note needs a string id")
+        mods = {m["id"]: {k: note_value(k, v) for k, v in m.items() if k in NOTE_KEYS}
+                for m in modify if m["id"] in self.live_of}
+        new = [a for a in add if a["id"] not in self.live_of]
+        specs = [self._spec(a) for a in new]  # validate everything before touching Live
+        gone = [self.live_of[sid] for sid in remove if sid in self.live_of]
+        if gone:
+            self.obj.remove_notes_by_id(tuple(gone))
+        for sid in remove:
+            self._unlink(sid)
+        if mods:
+            notes = self.obj.get_notes_extended(0, 128, 0.0, NOTE_SPAN)
+            for n in notes:
+                change = mods.get(self.sid_of.get(n.note_id)) or {}
+                for key, attr in NOTE_FIELDS:
+                    if key in change:
+                        setattr(n, attr, change[key])
+            self.obj.apply_note_modifications(notes)
+        if specs:
+            for a, lid in zip(new, self.obj.add_new_notes(tuple(specs))):
+                self._link(a["id"], lid, {})
+        touched = set(mods) | {a["id"] for a in new}
+        if touched:
+            current = read_notes(self.obj)
+            for sid in touched:
+                lid = self.live_of.get(sid)
+                if lid in current:
+                    self.notes[sid] = current[lid]
+                else:
+                    self._unlink(sid)
+
+    @staticmethod
+    def _spec(note):
+        for key in ("pitch", "start", "dur"):
+            if key not in note:
+                raise Bad("a new note needs %s" % key)
+        f = dict(NOTE_DEFAULTS)
+        f.update({k: note_value(k, v) for k, v in note.items() if k in NOTE_KEYS})
+        return Live.Clip.MidiNoteSpecification(
+            pitch=f["pitch"], start_time=f["start"], duration=f["dur"], velocity=f["vel"], mute=f["mute"],
+            probability=f["prob"], velocity_deviation=f["vdev"], release_velocity=f["rvel"])
+
+
+class DeviceEntry(object):
+    def __init__(self, did, obj):
+        self.id, self.obj = did, obj
+        self.params = [r(p.value) for p in obj.parameters]
+
+
+class TrackEntry(object):
+    """A track and the IDs of its devices and MIDI clips. prev: the entry for the same track before a rebuild."""
+
+    def __init__(self, model, tid, obj, prev, stored, taken):
+        self.id, self.obj = tid, obj
+        if prev is not None:  # keep the model's last known values: pending local edits must still diff
+            self.mute, self.volume, self.pan = prev.mute, prev.volume, prev.pan
+        else:
+            self.mute = bool(obj.mute)
+            self.volume = r(obj.mixer_device.volume.value)
+            self.pan = r(obj.mixer_device.panning.value)
+        stored = stored if prev is None else {}  # saved IDs are only for a freshly loaded set
+        self.devices = self._devices(model, prev, stored.get("devices"), taken)
+        self.clips = self._clips(model, prev, stored, taken)
+
+    def _devices(self, model, prev, stored, taken):
+        stored = stored if isinstance(stored, list) else []
+        entries = []
+        for i, obj in enumerate(self.obj.devices):
+            old = find(prev.devices, obj) if prev else None
+            if old is not None:
+                taken.add(old.id)
+                entries.append(old)
+                continue
+            saved = stored[i] if i < len(stored) and isinstance(stored[i], list) and len(stored[i]) == 2 else None
+            if saved and saved[1] == obj.class_name and isinstance(saved[0], str) and saved[0] not in taken:
+                taken.add(saved[0])
+                did = saved[0]
+            else:
+                did = new_id(model.peer, taken)
+            entries.append(DeviceEntry(did, obj))
+        return entries
+
+    def _clips(self, model, prev, stored, taken):
+        slots = stored.get("slots") if isinstance(stored.get("slots"), dict) else {}
+        arr = stored.get("arr") if isinstance(stored.get("arr"), list) else []
+        entries = []
+
+        def entry_for(obj, saved_id, place):
+            old = find(prev.clips, obj) if prev else None
+            if old is None:
+                if isinstance(saved_id, str) and saved_id not in taken:
+                    taken.add(saved_id)
+                    cid = saved_id
+                else:
+                    cid = new_id(model.peer, taken)
+                old = ClipEntry(cid, obj, model.new_note_id)
+            taken.add(old.id)
+            old.place = place
+            entries.append(old)
+
+        for i, slot in enumerate(self.obj.clip_slots):
+            if slot.has_clip and slot.clip.is_midi_clip:
+                entry_for(slot.clip, slots.get(str(i)), ("slot", i))
+        for i, clip in enumerate(self.obj.arrangement_clips):
+            if clip.is_midi_clip:
+                saved = arr[i] if i < len(arr) and isinstance(arr[i], list) and len(arr[i]) == 2 else None
+                matches = saved and isinstance(saved[1], (int, float)) and abs(saved[1] - clip.start_time) < START_TOLERANCE
+                entry_for(clip, saved[0] if matches else None, ("arr", r(clip.start_time)))
+        return entries
+
+    def stored(self):
+        """What this track keeps in the set so IDs survive save and reload."""
+        return {"id": self.id,
+                "devices": [[d.id, d.obj.class_name] for d in self.devices],
+                "slots": {str(c.place[1]): c.id for c in self.clips if c.place[0] == "slot"},
+                "arr": [[c.id, c.place[1]] for c in self.clips if c.place[0] == "arr"]}
+
+    def mixer_param(self, name):
+        return self.obj.mixer_device.volume if name == "volume" else self.obj.mixer_device.panning
+
+
+class Model(object):
+
+    def __init__(self, song, peer, log=lambda text: None):
+        self.song, self.peer, self.log = song, peer, log
+        self.tracks = []
+        self._store_failed = False
+        self.build()
+
+    def new_note_id(self, taken):
+        return new_id(self.peer, set(taken))
+
+    def build(self):
+        """(Re)build every track; tracks we already knew keep their IDs, then saved IDs, then fresh ones."""
+        self.tempo = r(self.song.tempo)
+        objs = list(self.song.tracks)
+        prevs = [find(self.tracks, obj) for obj in objs]
+        stored = [read_data(obj) if prev is None else {} for obj, prev in zip(objs, prevs)]
+        taken = {ident for p in prevs if p is not None for ident in self._ids(p)}  # known objects claim first
+        tids = []
+        for prev, data in zip(prevs, stored):
+            if prev is not None:
+                tids.append(prev.id)
+            elif isinstance(data.get("id"), str) and data["id"] not in taken:
+                taken.add(data["id"])
+                tids.append(data["id"])
+            else:
+                tids.append(new_id(self.peer, taken))
+        self.tracks = [TrackEntry(self, tid, obj, prev, data, taken)
+                       for tid, obj, prev, data in zip(tids, objs, prevs, stored)]
+        self._index()
+        for entry in self.tracks:
+            self._store(entry)
+
+    def rebuild_track(self, tid):
+        for i, entry in enumerate(self.tracks):
+            if entry.id == tid:
+                taken = {ident for other in self.tracks if other is not entry for ident in self._ids(other)}
+                taken.add(tid)
+                self.tracks[i] = TrackEntry(self, tid, entry.obj, entry, {}, taken)
+                self._index()
+                self._store(self.tracks[i])
+                return self.tracks[i]
+        return None
+
+    @staticmethod
+    def _ids(entry):
+        return [entry.id] + [d.id for d in entry.devices] + [c.id for c in entry.clips]
+
+    def _store(self, entry):
+        data = entry.stored()
+        if read_data(entry.obj) == data:
+            return  # unchanged: don't touch the set
+        try:
+            entry.obj.set_data(DATA_KEY, json.dumps(data, sort_keys=True, separators=(",", ":")))
+        except Exception as e:
+            if not self._store_failed:
+                self._store_failed = True
+                self.log("could not store IDs in the set (they will not survive a reload): %s" % e)
+
+    def _index(self):
+        self.tracks_by_id = {t.id: t for t in self.tracks}
+        self.devices_by_id = {d.id: d for t in self.tracks for d in t.devices}
+        self.clips_by_id = {c.id: c for t in self.tracks for c in t.clips}
+
+    # lookups for incoming ops: a missing target is the sender's problem, not a crash
+    def track(self, tid):
+        if tid not in self.tracks_by_id:
+            raise Missing("no track %r" % (tid,))
+        return self.tracks_by_id[tid]
+
+    def device(self, did):
+        if did not in self.devices_by_id:
+            raise Missing("no device %r" % (did,))
+        return self.devices_by_id[did]
+
+    def clip(self, cid):
+        if cid not in self.clips_by_id:
+            raise Missing("no MIDI clip %r" % (cid,))
+        return self.clips_by_id[cid]
