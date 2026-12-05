@@ -3,8 +3,8 @@
 Real-time collaborative editing of one Ableton Live 12 set between friends, peer to peer. The host's own PC is the
 server: no cloud service, no accounts. Windows first.
 
-> **Status:** work in progress. Phases 1–4 are built and pass their offline tests; Phases 1–3 are confirmed in Live;
-> Phase 4 (two PCs) is ready for its first real test. See [Progress](#progress).
+> **Status:** work in progress. Phases 1–4 are built, pass their offline tests and are confirmed in Live (Phase 4
+> with the test guest on one PC; a test across two networks is still to do). See [Progress](#progress).
 
 ---
 
@@ -210,7 +210,7 @@ Ops: `song.set` (tempo), `track.set` (mute), `mixer.set` (volume, pan), `param.s
 | 1 | Skeleton: Remote Script ↔ companion over authenticated TCP, fake-Live test harness | ✅ built, tested in Live |
 | 2 | Watching + echo guard: tempo, volume/pan/mute, device parameters, MIDI notes | ✅ built, tested in Live |
 | 3 | Stable IDs surviving reordering, save and reload; peer-prefixed IDs | ✅ built, tested in Live |
-| 4 | Two PCs syncing: host sequencer, conflict rules, iroh, join approval | 🔶 built, offline tests pass; test-guest and two-PC tests pending |
+| 4 | Two PCs syncing: host sequencer, conflict rules, iroh, join approval | ✅ built, tested in Live with the test guest; cross-network test pending |
 | 5 | Structural ops: create/delete/rename tracks, devices and clips | ⏳ |
 | 6 | Joining mid-session: host sends the `.als` and samples over iroh | ⏳ |
 | 7 | Drift repair: per-track hashes, host resends a track on mismatch | ⏳ |
@@ -236,8 +236,12 @@ to Undo and doesn't mark an unchanged set as modified. Not yet confirmed in Live
 **Phase 4 — two PCs.** Host sequencer and conflict rules, iroh transport, join approval, rate limits. Two bugs found
 by the tests and fixed: an acknowledgement applied before earlier queued ops let an older remote edit overwrite a
 newer local one; a refused joiner's connection closed before the refusal arrived.
-A test guest (`python -m companion.testguest`) can join without a second Ableton; checked end to end as two
-processes on one PC (approval, direct connection, edits acknowledged in 1–2 ms).
+A test guest (`python -m companion.testguest`) can join without a second Ableton.
+Confirmed in Live with the test guest on the same PC: approval; Live's edits reach the guest in sequence order;
+the guest's volume jumps, a 3-second sweep (~30 edits, each acknowledged in 1 ms) and tempo changes land in Live
+with no echo; in `fight` mode every clash settled on the higher sequence number (the guest's last answer) and went
+quiet when the fader was released. Still to test: a connection across two networks (direct or relayed), notes over
+the network, and a guest with its own Live.
 Known gaps: both PCs must open the same saved set; edits from others that arrive while your Live is disconnected
 are missed (Phase 7 repairs this); the session ends when the host leaves. Not yet covered: return tracks, master,
 devices inside racks.
