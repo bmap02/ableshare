@@ -31,8 +31,19 @@ class Commands(unittest.TestCase):
         self.assertEqual(parse("fight on"), ("fight", True))
         self.assertEqual(parse("sweep abcd.x1"), ("sweep", "abcd.x1", 3.0))
 
+    def test_structure_commands(self):
+        ids = iter(["t.1", "t.2"])
+        [op] = parse("newtrack midi Keys", lambda: next(ids), "h.t0")
+        self.assertEqual(op, {"op": "track.create", "id": "t.1", "kind": "midi", "after": "h.t0", "name": "Keys"})
+        [op] = parse("newdevice h.t0 Auto Filter", lambda: next(ids))
+        self.assertEqual((op["op"], op["class"], op["track"]), ("device.insert", "Auto Filter", "h.t0"))
+        self.assertEqual(parse("deltrack h.t0"), [{"op": "track.delete", "id": "h.t0"}])
+        self.assertEqual(parse("newclip h.t0 2")[0]["place"], ["slot", 2])
+        self.assertEqual(parse("rename clip h.c1 Big Drop"),
+                         [{"op": "clip.set", "clip": "h.c1", "prop": "name", "value": "Big Drop"}])
+
     def test_bad_input_gives_a_hint(self):
-        for line in ("tempo fast", "vol abcd.x1", "param abcd.d1 x 0.5", "dance"):
+        for line in ("tempo fast", "vol abcd.x1", "param abcd.d1 x 0.5", "dance", "newtrack group", "newclip t x"):
             with self.assertRaises(ValueError):
                 parse(line)
 

@@ -7,9 +7,10 @@
 - Creates are never skipped. An edit whose target no longer exists is ignored by the applier, so delete wins.
 """
 
-EDIT_OPS = frozenset(("song.set", "track.set", "mixer.set", "param.set", "notes.edit"))
-CREATE_OPS = frozenset()  # Phase 5
-KNOWN_OPS = EDIT_OPS | CREATE_OPS
+EDIT_OPS = frozenset(("song.set", "track.set", "mixer.set", "param.set", "notes.edit", "device.set", "clip.set"))
+CREATE_OPS = frozenset(("track.create", "device.insert", "clip.create"))
+DELETE_OPS = frozenset(("track.delete", "device.delete", "clip.delete"))  # never skipped either: delete wins
+KNOWN_OPS = EDIT_OPS | CREATE_OPS | DELETE_OPS
 
 
 def note_ids(op):
@@ -30,7 +31,11 @@ def edit_keys(op):
         return [("param", op.get("device"), op.get("index"))]
     if kind == "notes.edit":
         return [("note", op.get("clip"), nid) for nid in note_ids(op)]
-    return []
+    if kind == "device.set":
+        return [("device", op.get("device"), op.get("prop"))]
+    if kind == "clip.set":
+        return [("clip", op.get("clip"), op.get("prop"))]
+    return []  # creates and deletes edit no shared key
 
 
 def filter_incoming(op, pending):

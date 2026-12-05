@@ -84,10 +84,11 @@ class DeviceParameter(_Obj):
 
 class Device(_Obj):
     get_data = set_data = None  # not offered on devices
+    _watched = ("name",)
 
     def __init__(self, name="Device", parameters=None, class_name="FakeDevice"):
         _Obj.__init__(self)
-        self.name, self.class_name = name, class_name
+        self.name, self.class_name, self.class_display_name = name, class_name, name
         self.parameters = parameters if parameters is not None else [DeviceParameter("Device On", 1.0, is_quantized=True)]
 
 
@@ -121,10 +122,11 @@ class Clip(object):
 class MidiClip(_Obj):
     _next_note_id = [1000]  # Live note IDs are per machine; start high so they never look like ours
     get_data = set_data = None  # not offered on clips
+    _watched = ("name",)
 
-    def __init__(self, name="Clip", is_midi_clip=True, start_time=0.0):
+    def __init__(self, name="Clip", is_midi_clip=True, start_time=0.0, length=4.0):
         _Obj.__init__(self)
-        self.name, self.is_midi_clip, self.start_time = name, is_midi_clip, start_time
+        self.name, self.is_midi_clip, self.start_time, self.length = name, is_midi_clip, start_time, length
         self._notes = {}
 
     def _new_id(self):
@@ -177,20 +179,49 @@ class ClipSlot(_Obj):
         self.clip = clip
         self.has_clip = clip is not None
 
+    def create_clip(self, length):
+        if self.has_clip:
+            raise RuntimeError("slot already has a clip")
+        self.set_clip(MidiClip("", length=length))
+
+    def delete_clip(self):
+        self.set_clip(None)
+
 
 class Track(_Obj):
     _watched = ("mute", "devices", "arrangement_clips", "name")
 
-    def __init__(self, name="Track", slots=4):
+    def __init__(self, name="Track", slots=4, midi=True):
         _Obj.__init__(self)
         self.name = name
         self.mute = False
         self.solo = False
-        self.has_midi_input = True
+        self.has_midi_input = midi
+        self.is_foldable = False
         self.mixer_device = MixerDevice()
         self.devices = []
         self.clip_slots = [ClipSlot() for _ in range(slots)]
         self.arrangement_clips = []
+
+    # Live 12 API
+    def insert_device(self, device_name, index):
+        if device_name.startswith("VST"):
+            raise RuntimeError("only native devices can be inserted")
+        device = Device(device_name, [DeviceParameter("Device On", 1.0, is_quantized=True),
+                                      DeviceParameter("A", 0.5), DeviceParameter("B", 0.0)], device_name.replace(" ", ""))
+        self.devices = self.devices[:index] + [device] + self.devices[index:]
+        return device
+
+    def delete_device(self, index):
+        self.devices = self.devices[:index] + self.devices[index + 1:]
+
+    def create_midi_clip(self, start_time, length):
+        clip = MidiClip("", start_time=start_time, length=length)
+        self.arrangement_clips = sorted(self.arrangement_clips + [clip], key=lambda c: c.start_time)
+        return clip
+
+    def delete_clip(self, clip):
+        self.arrangement_clips = [c for c in self.arrangement_clips if c is not clip]
 
 
 class Song(_Obj):
@@ -201,6 +232,20 @@ class Song(_Obj):
         self.tempo = 120.0
         self.tracks = tracks if tracks is not None else []
 
+    def create_midi_track(self, index=-1):
+        return self._insert(Track("%d-MIDI" % (len(self.tracks) + 1)), index)
+
+    def create_audio_track(self, index=-1):
+        return self._insert(Track("%d-Audio" % (len(self.tracks) + 1), midi=False), index)
+
+    def _insert(self, track, index):
+        index = len(self.tracks) if index < 0 else index
+        self.tracks = self.tracks[:index] + [track] + self.tracks[index:]
+        return track
+
+    def delete_track(self, index):
+        self.tracks = self.tracks[:index] + self.tracks[index + 1:]
+
     def _coerce(self, name, value):
         if name == "tempo":
             return round(min(max(float(value), 20.0), 999.0), 3)  # Live stores tempo with limited precision
@@ -210,7 +255,7 @@ class Song(_Obj):
 def reload(song):
     """Simulate saving the set and opening it again: all new objects (and new Live note IDs), same content and data."""
     def clip_copy(clip):
-        new = MidiClip(clip.name, clip.is_midi_clip, clip.start_time)
+        new = MidiClip(clip.name, clip.is_midi_clip, clip.start_time, clip.length)
         for n in sorted(clip._notes.values(), key=lambda n: n.note_id):
             new.add_new_notes((MidiNoteSpecification(n.pitch, n.start_time, n.duration, n.velocity, n.mute,
                                                      n.probability, n.velocity_deviation, n.release_velocity),))
@@ -218,7 +263,7 @@ def reload(song):
 
     tracks = []
     for t in song.tracks:
-        new = Track(t.name, len(t.clip_slots))
+        new = Track(t.name, len(t.clip_slots), t.has_midi_input)
         new.mute = t.mute
         new.mixer_device.volume.value = t.mixer_device.volume.value
         new.mixer_device.panning.value = t.mixer_device.panning.value

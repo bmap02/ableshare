@@ -15,7 +15,7 @@ import secrets
 from . import VERSION
 
 PROTO = 1
-MAX_LINE = 1 << 20
+MAX_LINE = 16 << 20  # one message; a duplicated track with big clips can be several MB
 HELLO_SECONDS = 5.0
 SILENCE_SECONDS = 15.0  # the script pings every 5 s
 

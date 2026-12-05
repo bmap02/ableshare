@@ -150,16 +150,18 @@ class LocalEdits(SyncTest):
         cutoff.value = 0.1  # a real edit later is still reported
         self.assertEqual(self.tick(), [{"op": "param.set", "device": self.did(0, 0), "index": 1, "value": 0.1}])
 
-    def test_new_device_is_rescanned_silently_then_watched(self):
+    def test_new_device_is_reported_then_watched(self):
         self.track.devices = self.track.devices + [Live.Device("Delay", [Live.DeviceParameter("Feedback", 0.3)])]
-        self.assertEqual(self.tick(), [])
+        [op] = self.tick()
+        self.assertEqual((op["op"], op["class"], op["params"]), ("device.insert", "Delay", [0.3]))
         self.track.devices[1].parameters[0].value = 0.6
         self.assertEqual(self.tick(), [{"op": "param.set", "device": self.did(0, 1), "index": 0, "value": 0.6}])
 
-    def test_new_clip_is_rescanned_silently_then_watched(self):
+    def test_new_clip_is_reported_then_watched(self):
         clip = Live.MidiClip("New")
         self.song.tracks[1].clip_slots[2].set_clip(clip)
-        self.assertEqual(self.tick(), [])
+        [op] = self.tick()
+        self.assertEqual((op["op"], op["place"], op["name"]), ("clip.create", ["slot", 2], "New"))
         clip.add_note(72, 0.0)
         [op] = self.tick()
         self.assertEqual(op["clip"], self.cid(1, ("slot", 2)))

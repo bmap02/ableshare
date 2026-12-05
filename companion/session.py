@@ -24,8 +24,8 @@ APPROVE_SECONDS = 300.0    # how long the host has to answer an approval prompt
 PING_SECONDS = 5.0
 SILENCE_SECONDS = 20.0
 MAX_OPS_PER_MESSAGE = 1000
-MAX_OP_BYTES = 64 * 1024
-RATE = 200.0               # ops per second per peer, with bursts up to RATE * 2
+MAX_OP_BYTES = 4 * 1024 * 1024   # a clip.create carries every note of the clip
+RATE = 500.0               # ops per second per peer, with bursts up to RATE * 4 (duplicating tracks is bursty)
 
 log = logging.getLogger("ableshare.session")
 
@@ -52,11 +52,11 @@ class RateLimit(object):
 
     def __init__(self, rate=RATE, clock=time.monotonic):
         self.rate, self.clock = rate, clock
-        self.tokens, self.at = rate * 2, clock()
+        self.tokens, self.at = rate * 4, clock()
 
     def take(self, n):
         now = self.clock()
-        self.tokens = min(self.rate * 2, self.tokens + (now - self.at) * self.rate)
+        self.tokens = min(self.rate * 4, self.tokens + (now - self.at) * self.rate)
         self.at = now
         if n > self.tokens:
             return False

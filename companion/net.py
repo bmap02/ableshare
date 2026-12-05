@@ -11,7 +11,7 @@ import logging
 import iroh
 
 ALPN = b"ableshare/1"
-MAX_LINE = 1 << 20
+MAX_LINE = 16 << 20  # one message; a duplicated track with big clips can be several MB
 MAX_QUEUED = 10000  # messages waiting to go out to one peer; beyond this the peer is too slow and is dropped
 
 log = logging.getLogger("ableshare.net")

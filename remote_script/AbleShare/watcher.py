@@ -1,8 +1,9 @@
 """Watcher: Live listeners mark keys dirty; each tick the dirty keys are re-read and diffed against the model.
 
 Listeners are only hints (Live sends them late and merges them, and the set must not be changed inside them).
-The truth is the difference between Live and the model. Structural changes (tracks, devices, clips added or
-removed) rebuild that part of the model silently in this phase; IDs of unchanged objects are kept (see model.py).
+The truth is the difference between Live and the model. Structural changes (tracks, devices, MIDI clips added or
+removed) rebuild that part of the model; whatever the rebuild finds that the applier didn't create or delete
+for a peer is a local edit and becomes create/delete ops. IDs of unchanged objects are kept (see model.py).
 """
 
 import time
@@ -17,13 +18,17 @@ def op_keys(op):
     if kind == "song.set":
         return [("song", "tempo")]
     if kind == "track.set":
-        return [("track", op.get("track"), "mute")]
+        return [("track", op.get("track"), op.get("prop"))]
     if kind == "mixer.set":
         return [("mixer", op.get("track"), op.get("param"))]
     if kind == "param.set":
         return [("param", op.get("device"), op.get("index"))]
     if kind == "notes.edit":
         return [("notes", op.get("clip"))]
+    if kind == "device.set":
+        return [("device", op.get("device"), op.get("prop"))]
+    if kind == "clip.set":
+        return [("clip", op.get("clip"), op.get("prop"))]
     return []
 
 
@@ -83,6 +88,7 @@ class Watcher(object):
     def _bind_track(self, entry):
         tid, track, listen = entry.id, entry.obj, self.binder.listen
         listen(tid, track, "mute", self._marker(("track", tid, "mute")))
+        listen(tid, track, "name", self._marker(("track", tid, "name")))
         listen(tid, track.mixer_device.volume, "value", self._marker(("mixer", tid, "volume")))
         listen(tid, track.mixer_device.panning, "value", self._marker(("mixer", tid, "pan")))
         listen(tid, track, "devices", self._structure_marker(tid))
@@ -90,10 +96,12 @@ class Watcher(object):
         for slot in track.clip_slots:
             listen(tid, slot, "has_clip", self._structure_marker(tid))
         for device in entry.devices:
+            listen(tid, device.obj, "name", self._marker(("device", device.id, "name")))
             for i, param in enumerate(device.obj.parameters):
                 listen(tid, param, "value", self._marker(("param", device.id, i)))
         for clip in entry.clips:
             listen(tid, clip.obj, "notes", self._marker(("notes", clip.id)))
+            listen(tid, clip.obj, "name", self._marker(("clip", clip.id, "name")))
 
     # ------------------------------------------------------------------ per tick
 
@@ -123,6 +131,22 @@ class Watcher(object):
     def pending(self, key):
         return self.touched.get(key, 0) > self.acked
 
+    def rebuild_song(self, expect=(), gone=()):
+        """Rebuild after the track list changed. expect/gone: what the applier just created/deleted for a peer."""
+        changes = self.model.build(expect, gone)
+        self._bind_all()
+        self._report(changes)
+
+    def rebuild_track(self, tid, expect=(), gone=()):
+        changes = self.model.rebuild_track(tid, expect, gone)
+        self.binder.unbind(tid)
+        entry = self.model.tracks_by_id.get(tid)
+        if entry is not None:
+            self._bind_track(entry)
+        self._report(changes)
+
+    # ------------------------------------------------------------------ internals
+
     def _emit(self, op):
         self.lseq += 1
         op["lseq"] = self.lseq
@@ -130,21 +154,58 @@ class Watcher(object):
             self.touched[key] = self.lseq
         self.outbox.append(op)
 
-    # ------------------------------------------------------------------ internals
-
     def _rebuild_structure(self):
         if not self.structure:
             return
         changed, self.structure = self.structure, set()
         if "song" in changed:
-            self.model.build()
-            self._bind_all()
+            self.rebuild_song()  # covers every track
             return
         for tid in changed:
-            self.binder.unbind(tid)
-            entry = self.model.rebuild_track(tid)
-            if entry is not None:
-                self._bind_track(entry)
+            self.rebuild_track(tid)
+
+    def _report(self, changes):
+        """Local structural edits -> ops. A new track is sent with its devices and clips."""
+        if not changes:
+            return
+        for tid in changes.gone_tracks:
+            self._emit({"op": "track.delete", "id": tid})
+        gone_tracks = set(changes.gone_tracks)
+        for did in changes.gone_devices:
+            self._emit({"op": "device.delete", "id": did})
+        for cid in changes.gone_clips:
+            self._emit({"op": "clip.delete", "id": cid})
+        for entry in changes.new_tracks:
+            self._emit(self._track_create(entry))
+            for device in entry.devices:
+                self._emit(self._device_insert(entry, device))
+            for clip in entry.clips:
+                self._emit(self._clip_create(clip))
+        new_track_ids = {t.id for t in changes.new_tracks}
+        for device in changes.new_devices:
+            if device.track not in new_track_ids and device.track not in gone_tracks:
+                self._emit(self._device_insert(self.model.tracks_by_id[device.track], device))
+        for clip in changes.new_clips:
+            if clip.track not in new_track_ids and clip.track not in gone_tracks:
+                self._emit(self._clip_create(clip))
+
+    def _track_create(self, entry):
+        i = self.model.tracks.index(entry)
+        after = self.model.tracks[i - 1].id if i > 0 else None
+        return {"op": "track.create", "id": entry.id, "kind": entry.kind, "after": after, "name": entry.name}
+
+    @staticmethod
+    def _device_insert(track, device):
+        i = track.devices.index(device)
+        obj = device.obj
+        return {"op": "device.insert", "id": device.id, "track": track.id,
+                "after": track.devices[i - 1].id if i > 0 else None, "name": device.name,
+                "class": getattr(obj, "class_display_name", None) or obj.class_name, "params": list(device.params)}
+
+    @staticmethod
+    def _clip_create(clip):
+        return {"op": "clip.create", "id": clip.id, "track": clip.track, "place": list(clip.place),
+                "length": r(clip.obj.length), "name": clip.name, "notes": clip.note_list()}
 
     def _diff_key(self, key):
         del self.dirty[key]
@@ -166,10 +227,18 @@ class Watcher(object):
                 model.tempo = value
                 return {"op": "song.set", "prop": "tempo", "value": value}
         elif kind == "track":
-            entry = model.tracks_by_id.get(key[1])
-            if entry is not None and bool(entry.obj.mute) != entry.mute:
-                entry.mute = bool(entry.obj.mute)
-                return {"op": "track.set", "track": entry.id, "prop": "mute", "value": entry.mute}
+            entry, prop = model.tracks_by_id.get(key[1]), key[2]
+            if entry is None:
+                return None
+            value = bool(entry.obj.mute) if prop == "mute" else str(entry.obj.name)
+            if value != getattr(entry, prop):
+                setattr(entry, prop, value)
+                return {"op": "track.set", "track": entry.id, "prop": prop, "value": value}
+        elif kind in ("device", "clip"):
+            entry = (model.devices_by_id if kind == "device" else model.clips_by_id).get(key[1])
+            if entry is not None and str(entry.obj.name) != entry.name:
+                entry.name = str(entry.obj.name)
+                return {"op": kind + ".set", kind: entry.id, "prop": "name", "value": entry.name}
         elif kind == "mixer":
             entry = model.tracks_by_id.get(key[1])
             if entry is None:

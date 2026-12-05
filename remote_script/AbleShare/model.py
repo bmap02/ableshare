@@ -108,12 +108,27 @@ def note_value(key, value):
 class ClipEntry(object):
     """A MIDI clip's notes under shared note IDs mapped to this machine's Live note IDs."""
 
-    def __init__(self, cid, obj, new_note_id):
+    def __init__(self, cid, obj, new_note_id, note_map=None):
+        """note_map: {Live note ID: shared note ID} for a clip just created from a peer's clip.create."""
         self.id, self.obj, self.new_note_id = cid, obj, new_note_id
+        self.name = str(obj.name)
+        self.place = None  # ("slot", index) or ("arr", start); set by the track
         self.notes, self.sid_of, self.live_of = {}, {}, {}
         current = read_notes(obj)
-        for i, lid in enumerate(sorted(current, key=lambda lid: (current[lid]["start"], current[lid]["pitch"], lid))):
-            self._link("N%d" % i, lid, current[lid])
+        for lid, sid in (note_map or {}).items():
+            if lid in current:
+                self._link(sid, lid, current[lid])
+        rest = sorted((lid for lid in current if lid not in self.sid_of),
+                      key=lambda lid: (current[lid]["start"], current[lid]["pitch"], lid))
+        n = 0
+        for lid in rest:
+            while "N%d" % n in self.notes:
+                n += 1
+            self._link("N%d" % n, lid, current[lid])
+
+    def note_list(self):
+        """Every note with its ID, for clip.create."""
+        return [dict(fields, id=sid) for sid, fields in sorted(self.notes.items(), key=lambda kv: (kv[1]["start"], kv[1]["pitch"]))]
 
     def _link(self, sid, lid, fields):
         self.notes[sid], self.sid_of[lid], self.live_of[sid] = fields, sid, lid
@@ -195,27 +210,48 @@ class ClipEntry(object):
 
 
 class DeviceEntry(object):
-    def __init__(self, did, obj):
-        self.id, self.obj = did, obj
+    def __init__(self, did, obj, tid):
+        self.id, self.obj, self.track = did, obj, tid
+        self.name = str(obj.name)
         self.params = [r(p.value) for p in obj.parameters]
 
 
-class TrackEntry(object):
-    """A track and the IDs of its devices and MIDI clips. prev: the entry for the same track before a rebuild."""
+def find_expected(expect, obj):
+    """expect: [(Live object, ID, extra)] objects the applier just created for a peer."""
+    for item in expect:
+        if same(item[0], obj):
+            return item
+    return None
 
-    def __init__(self, model, tid, obj, prev, stored, taken):
+
+class TrackEntry(object):
+    """A track and the IDs of its devices and MIDI clips.
+
+    prev: the entry for the same track before a rebuild. expect: objects just created for a peer (they keep the
+    peer's IDs and are not reported as local changes). fresh_devices / fresh_clips: new here, to report.
+    """
+
+    def __init__(self, model, tid, obj, prev, stored, taken, expect=()):
         self.id, self.obj = tid, obj
+        self.name = str(obj.name)
         if prev is not None:  # keep the model's last known values: pending local edits must still diff
-            self.mute, self.volume, self.pan = prev.mute, prev.volume, prev.pan
+            self.mute, self.volume, self.pan, self.name = prev.mute, prev.volume, prev.pan, prev.name
         else:
             self.mute = bool(obj.mute)
             self.volume = r(obj.mixer_device.volume.value)
             self.pan = r(obj.mixer_device.panning.value)
+        self.fresh_devices, self.fresh_clips = [], []
         stored = stored if prev is None else {}  # saved IDs are only for a freshly loaded set
-        self.devices = self._devices(model, prev, stored.get("devices"), taken)
-        self.clips = self._clips(model, prev, stored, taken)
+        self.devices = self._devices(model, prev, stored.get("devices"), taken, expect)
+        self.clips = self._clips(model, prev, stored, taken, expect)
 
-    def _devices(self, model, prev, stored, taken):
+    @property
+    def kind(self):
+        if getattr(self.obj, "is_foldable", False):
+            return "group"
+        return "midi" if self.obj.has_midi_input else "audio"
+
+    def _devices(self, model, prev, stored, taken, expect):
         stored = stored if isinstance(stored, list) else []
         entries = []
         for i, obj in enumerate(self.obj.devices):
@@ -224,16 +260,23 @@ class TrackEntry(object):
                 taken.add(old.id)
                 entries.append(old)
                 continue
+            expected = find_expected(expect, obj)
             saved = stored[i] if i < len(stored) and isinstance(stored[i], list) and len(stored[i]) == 2 else None
-            if saved and saved[1] == obj.class_name and isinstance(saved[0], str) and saved[0] not in taken:
+            if expected is not None:
+                did = expected[1]
+                taken.add(did)
+            elif saved and saved[1] == obj.class_name and isinstance(saved[0], str) and saved[0] not in taken:
                 taken.add(saved[0])
                 did = saved[0]
             else:
                 did = new_id(model.peer, taken)
-            entries.append(DeviceEntry(did, obj))
+            entry = DeviceEntry(did, obj, self.id)
+            if expected is None and prev is not None:
+                self.fresh_devices.append(entry)
+            entries.append(entry)
         return entries
 
-    def _clips(self, model, prev, stored, taken):
+    def _clips(self, model, prev, stored, taken, expect):
         slots = stored.get("slots") if isinstance(stored.get("slots"), dict) else {}
         arr = stored.get("arr") if isinstance(stored.get("arr"), list) else []
         entries = []
@@ -241,14 +284,18 @@ class TrackEntry(object):
         def entry_for(obj, saved_id, place):
             old = find(prev.clips, obj) if prev else None
             if old is None:
-                if isinstance(saved_id, str) and saved_id not in taken:
-                    taken.add(saved_id)
-                    cid = saved_id
+                expected = find_expected(expect, obj)
+                if expected is not None:
+                    cid, note_map = expected[1], expected[2]
+                elif isinstance(saved_id, str) and saved_id not in taken:
+                    cid, note_map = saved_id, None
                 else:
-                    cid = new_id(model.peer, taken)
-                old = ClipEntry(cid, obj, model.new_note_id)
+                    cid, note_map = new_id(model.peer, taken), None
+                old = ClipEntry(cid, obj, model.new_note_id, note_map)
+                if expected is None and prev is not None:
+                    self.fresh_clips.append(old)
             taken.add(old.id)
-            old.place = place
+            old.place, old.track = place, self.id
             entries.append(old)
 
         for i, slot in enumerate(self.obj.clip_slots):
@@ -272,49 +319,95 @@ class TrackEntry(object):
         return self.obj.mixer_device.volume if name == "volume" else self.obj.mixer_device.panning
 
 
+class Changes(object):
+    """What a rebuild found that nobody told us about: local structural edits to report."""
+
+    def __init__(self):
+        self.new_tracks = []        # TrackEntry (with all its devices and clips)
+        self.gone_tracks = []       # IDs
+        self.new_devices = []       # DeviceEntry on a track that already existed
+        self.gone_devices = []      # IDs
+        self.new_clips = []         # ClipEntry on a track that already existed
+        self.gone_clips = []        # IDs
+
+    def __bool__(self):
+        return any((self.new_tracks, self.gone_tracks, self.new_devices, self.gone_devices, self.new_clips, self.gone_clips))
+
+    __nonzero__ = __bool__
+
+
 class Model(object):
 
     def __init__(self, song, peer, log=lambda text: None):
         self.song, self.peer, self.log = song, peer, log
         self.tracks = []
         self._store_failed = False
+        self._built = False
         self.build()
 
     def new_note_id(self, taken):
         return new_id(self.peer, set(taken))
 
-    def build(self):
-        """(Re)build every track; tracks we already knew keep their IDs, then saved IDs, then fresh ones."""
+    def build(self, expect=(), gone=()):
+        """(Re)build every track. Tracks we already knew keep their IDs, then expected ones, then saved IDs, then
+        fresh ones. Returns Changes: anything new or removed that wasn't expected (none on the first build)."""
+        first, self._built = not self._built, True
+        old = list(self.tracks)
         self.tempo = r(self.song.tempo)
         objs = list(self.song.tracks)
-        prevs = [find(self.tracks, obj) for obj in objs]
+        prevs = [find(old, obj) for obj in objs]
+        expected = [find_expected(expect, obj) if prev is None else None for obj, prev in zip(objs, prevs)]
         stored = [read_data(obj) if prev is None else {} for obj, prev in zip(objs, prevs)]
         taken = {ident for p in prevs if p is not None for ident in self._ids(p)}  # known objects claim first
+        taken.update(e[1] for e in expected if e is not None)
         tids = []
-        for prev, data in zip(prevs, stored):
+        for prev, exp, data in zip(prevs, expected, stored):
             if prev is not None:
                 tids.append(prev.id)
+            elif exp is not None:
+                tids.append(exp[1])
             elif isinstance(data.get("id"), str) and data["id"] not in taken:
                 taken.add(data["id"])
                 tids.append(data["id"])
             else:
                 tids.append(new_id(self.peer, taken))
-        self.tracks = [TrackEntry(self, tid, obj, prev, data, taken)
+        self.tracks = [TrackEntry(self, tid, obj, prev, data, taken, expect)
                        for tid, obj, prev, data in zip(tids, objs, prevs, stored)]
         self._index()
         for entry in self.tracks:
             self._store(entry)
+        changes = Changes()
+        if not first:
+            known = {p.id for p in prevs if p is not None}
+            for entry, prev, exp in zip(self.tracks, prevs, expected):
+                if prev is None and exp is None:
+                    changes.new_tracks.append(entry)
+                elif prev is not None:
+                    self._track_changes(entry, prev, changes, gone)
+            changes.gone_tracks = [t.id for t in old if t.id not in known and t.id not in gone]
+        return changes
 
-    def rebuild_track(self, tid):
+    def rebuild_track(self, tid, expect=(), gone=()):
+        changes = Changes()
         for i, entry in enumerate(self.tracks):
             if entry.id == tid:
                 taken = {ident for other in self.tracks if other is not entry for ident in self._ids(other)}
                 taken.add(tid)
-                self.tracks[i] = TrackEntry(self, tid, entry.obj, entry, {}, taken)
+                taken.update(e[1] for e in expect)
+                self.tracks[i] = TrackEntry(self, tid, entry.obj, entry, {}, taken, expect)
                 self._index()
                 self._store(self.tracks[i])
-                return self.tracks[i]
-        return None
+                self._track_changes(self.tracks[i], entry, changes, gone)
+                break
+        return changes
+
+    @staticmethod
+    def _track_changes(entry, prev, changes, gone):
+        changes.new_devices.extend(entry.fresh_devices)
+        changes.new_clips.extend(entry.fresh_clips)
+        now_devices, now_clips = {d.id for d in entry.devices}, {c.id for c in entry.clips}
+        changes.gone_devices.extend(d.id for d in prev.devices if d.id not in now_devices and d.id not in gone)
+        changes.gone_clips.extend(c.id for c in prev.clips if c.id not in now_clips and c.id not in gone)
 
     @staticmethod
     def _ids(entry):
@@ -346,6 +439,13 @@ class Model(object):
         if did not in self.devices_by_id:
             raise Missing("no device %r" % (did,))
         return self.devices_by_id[did]
+
+    def track_index(self, entry):
+        """Where a track is in Live's track list right now."""
+        for i, obj in enumerate(self.song.tracks):
+            if same(obj, entry.obj):
+                return i
+        raise Missing("track %s is gone" % entry.id)
 
     def clip(self, cid):
         if cid not in self.clips_by_id:

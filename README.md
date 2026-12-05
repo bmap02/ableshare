@@ -3,8 +3,9 @@
 Real-time collaborative editing of one Ableton Live 12 set between friends, peer to peer. The host's own PC is the
 server.
 
-> **Status:** work in progress. Phases 1–4 are built, pass their offline tests and are confirmed in Live (Phase 4
-> with the test guest on one PC; a test across two networks is still to do). See [Progress](#progress).
+> **Status:** work in progress. Phases 1–5 are built and pass their offline tests; Phases 1–4 are confirmed in Live
+> (Phase 4 with the test guest on one PC). Phase 5 (structural edits) is ready for its first test in Live.
+> See [Progress](#progress).
 
 ---
 
@@ -81,7 +82,8 @@ Restart Live after updating AbleShare so it loads the new script.
    python -m companion join <ticket> --name Bob
    ```
 4. **Host**: answer `y` to `Bob (peer …) wants to join. Approve? [y/n]`.
-5. Edit away: tempo, track mute/volume/pan, device parameters and MIDI notes sync both ways.
+5. Edit away: tempo, track mute/volume/pan, device parameters and MIDI notes sync both ways, and so does adding,
+   deleting and renaming tracks, devices and MIDI clips (Session and Arrangement).
    The guest's console shows `connected to the host: direct|relay, ping N ms`.
 
 If the host quits, the session ends for everyone. Windows may ask to let Python through the firewall the first time.
@@ -100,6 +102,8 @@ computer with Python (Ableton not needed) to test a real connection across netwo
    - `fight on` — answers every edit you make in Live with a different value for the same thing (a real clash:
      both sides must settle on the same value)
    - `mirror on` — sends your edits back under its own name; `acked … in N ms` shows the round trip
+   - `newtrack midi Keys`, `deltrack <track>`, `newdevice <track> Auto Filter`, `deldevice <device>`,
+     `newclip <track> <slot>`, `delclip <clip>`, `rename track|device|clip <id> <new name>` — structural edits
    - `quit`
 
 It uses its own temporary identity each run, so it can join from the same PC as the host.
@@ -191,8 +195,19 @@ Between companions (iroh, ALPN `ableshare/1`):
 {"type":"bye","reason":"…"}
 ```
 
-Ops: `song.set` (tempo), `track.set` (mute), `mixer.set` (volume, pan), `param.set` (device parameter by index),
-`notes.edit` (add / modify / remove notes by note ID).
+Ops:
+- edits: `song.set` (tempo), `track.set` (mute, name), `mixer.set` (volume, pan), `param.set` (device parameter by
+  index), `notes.edit` (add / modify / remove notes by note ID), `device.set` (name), `clip.set` (name)
+- creates: `track.create` (kind, name, after which track), `device.insert` (Live device name, name, all parameter
+  values, after which device), `clip.create` (Session slot or Arrangement start, length, name, all notes)
+- deletes: `track.delete`, `device.delete`, `clip.delete`
+
+```json
+{"op":"track.create","id":"kngm.ab12cd","kind":"midi","after":"kngm.7t95i4","name":"Bass"}
+{"op":"device.insert","id":"kngm.d4e5f6","track":"kngm.ab12cd","after":null,"name":"Lead","class":"Operator","params":[1.0,0.5]}
+{"op":"clip.create","id":"kngm.c7h8j9","track":"kngm.ab12cd","place":["slot",2],"length":4.0,"name":"Riff","notes":[…]}
+{"op":"track.delete","id":"kngm.ab12cd"}
+```
 
 ### Security notes
 - The Live link only listens on `127.0.0.1`, on a random port, and requires the per-launch token as its first
@@ -211,7 +226,7 @@ Ops: `song.set` (tempo), `track.set` (mute), `mixer.set` (volume, pan), `param.s
 | 2 | Watching + echo guard: tempo, volume/pan/mute, device parameters, MIDI notes | ✅ built, tested in Live |
 | 3 | Stable IDs surviving reordering, save and reload; peer-prefixed IDs | ✅ built, tested in Live |
 | 4 | Two PCs syncing: host sequencer, conflict rules, iroh, join approval | ✅ built, tested in Live with the test guest; cross-network test pending |
-| 5 | Structural ops: create/delete/rename tracks, devices and clips | ⏳ |
+| 5 | Structural ops: create/delete/rename tracks, devices and clips | 🔶 built, offline tests pass; Live test pending |
 | 6 | Joining mid-session: host sends the `.als` and samples over iroh | ⏳ |
 | 7 | Drift repair: per-track hashes, host resends a track on mismatch | ⏳ |
 | 8 | Per-user undo with inverse ops | ⏳ |
@@ -245,3 +260,12 @@ the network, and a guest with its own Live.
 Known gaps: both PCs must open the same saved set; edits from others that arrive while your Live is disconnected
 are missed (Phase 7 repairs this); the session ends when the host leaves. Not yet covered: return tracks, master,
 devices inside racks.
+
+**Phase 5 — structural ops.** Rebuilds now report what changed: new or removed tracks, devices and MIDI clips
+become create/delete ops (a new or duplicated track is sent with its devices and clips; devices carry all parameter
+values, clips all their notes), and name changes become renames. Applying a peer's create or delete rebuilds the
+model at once with the peer's IDs, so Live's later notifications echo nothing. Creates say "after this ID" rather
+than an index. Startup log line `structure API:` says whether this Live has every call needed.
+Known gaps: plugins (VST/AU) and Max for Live devices can't be inserted for a peer (reported, not crashed); group
+tracks can't be created through Live's API; audio clips wait for Phase 6; moving tracks/devices isn't synced (IDs
+keep everything correct regardless of order); contents of racks (chains) aren't synced yet.

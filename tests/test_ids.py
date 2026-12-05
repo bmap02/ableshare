@@ -5,6 +5,9 @@ import os
 import tempfile
 import unittest
 
+import os, sys  # noqa: E401
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 from test_sync import SyncTest  # also puts the fake Live and the Remote Script on sys.path
 
 import Live  # noqa: E402  (the fake)
@@ -80,8 +83,10 @@ class StableIds(SyncTest):
         self.assertEqual(json.loads(copy.get_data(DATA_KEY, None))["id"], self.tid(0))  # Live copies the stored ID
         known = ids_of(self.watcher.model)
         self.song.tracks = [original, copy, self.song.tracks[1]]
-        self.assertEqual(self.tick(), [])
+        ops = self.tick()
         now = ids_of(self.watcher.model)
+        self.assertEqual([op["op"] for op in ops], ["track.create", "device.insert", "clip.create", "clip.create"])
+        self.assertEqual(ops[0]["id"], now["tracks"][1])
         self.assertEqual(now["tracks"][0], known["tracks"][0])  # the track we knew keeps its ID
         self.assertNotIn(now["tracks"][1], known["tracks"])
         self.assertFalse(set(now["devices"][1]) & set(now["devices"][0]))

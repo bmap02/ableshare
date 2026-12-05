@@ -276,16 +276,18 @@ class HostChecks(SessionTest):
         self.assertEqual(len(set(seqs)), len(seqs))
 
     async def test_flooding_peer_is_rate_limited(self):
-        ops = [{"op": "song.set", "prop": "tempo", "value": 100, "lseq": i} for i in range(1, 501)]
-        self.guest_session.submit(ops)
+        ops = [{"op": "song.set", "prop": "tempo", "value": 100, "lseq": i} for i in range(1, 2501)]
+        self.guest_session.submit(ops[:1000])
+        self.guest_session.submit(ops[1000:2000])
+        self.guest_session.submit(ops[2000:])
         await asyncio.sleep(0.05)
-        self.assertEqual(self.stamped, [])  # 500 at once is over the burst allowance
+        self.assertEqual(len(self.stamped), 2000)  # the burst allowance; the rest is dropped
         self.assertEqual(self.session.members["gggg"].dropped, 500)
 
     def test_rate_limit_refills(self):
         now = [0.0]
         limit = RateLimit(rate=10, clock=lambda: now[0])
-        self.assertTrue(limit.take(20))
+        self.assertTrue(limit.take(40))
         self.assertFalse(limit.take(1))
         now[0] += 1.0
         self.assertTrue(limit.take(10))

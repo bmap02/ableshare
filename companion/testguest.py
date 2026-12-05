@@ -26,6 +26,10 @@ HELP = """commands:
   vol <track> <0..1>           track volume          pan <track> <-1..1>    track pan
   mute <track> on|off          track mute            param <device> <index> <value>
   sweep <track> [seconds]      move a track's volume smoothly (default 3 s, 10 edits per second)
+  newtrack midi|audio [name]   add a track (at the end)        deltrack <track>
+  newdevice <track> <Name>     add a Live device by its browser name, e.g. newdevice <track> Auto Filter
+  deldevice <device>           newclip <track> <slot> [beats]  delclip <clip>
+  rename track|device|clip <id> <new name>
   raw <json op>                send any op, e.g. raw {"op":"song.set","prop":"tempo","value":128}
   fight on|off                 answer every edit you make in Live with a different value for the same thing
   mirror on|off                send every edit you make back under the test guest's name (shows round trip)
@@ -47,6 +51,18 @@ def describe(op):
     elif kind == "notes.edit":
         what = "%s notes +%d ~%d -%d" % (op.get("clip"), len(op.get("add") or []), len(op.get("modify") or []),
                                         len(op.get("remove") or []))
+    elif kind in ("device.set", "clip.set"):
+        what = "%s %s = %s" % (op.get(kind.split(".")[0]), op.get("prop"), op.get("value"))
+    elif kind == "track.create":
+        what = "%s %s %r after %s" % (op.get("id"), op.get("kind"), op.get("name"), op.get("after"))
+    elif kind == "device.insert":
+        what = "%s %r (%s) on %s, %d params" % (op.get("id"), op.get("name"), op.get("class"), op.get("track"),
+                                                len(op.get("params") or []))
+    elif kind == "clip.create":
+        what = "%s %r on %s at %s, %s beats, %d notes" % (op.get("id"), op.get("name"), op.get("track"), op.get("place"),
+                                                         op.get("length"), len(op.get("notes") or []))
+    elif kind in ("track.delete", "device.delete", "clip.delete"):
+        what = op.get("id")
     else:
         what = json.dumps(op)
     return "%s: %s" % (kind, what)
@@ -70,8 +86,9 @@ def counter(op):
     return dict(op, value=round(new, 6))
 
 
-def parse(line):
-    """A console line -> list of ops to send, or a command tuple, or raises ValueError with a hint."""
+def parse(line, new_id=lambda: "test.%s" % secrets.token_hex(3), last_track=None):
+    """A console line -> list of ops to send, or a command tuple, or raises ValueError with a hint.
+    new_id makes IDs for objects the test guest creates; last_track is where a new track goes after."""
     words = line.split()
     if not words:
         return []
@@ -95,6 +112,25 @@ def parse(line):
         except ValueError:
             raise ValueError("parameter index must be a whole number")
         return [{"op": "param.set", "device": args[0], "index": index, "value": num(args[2])}]
+    if cmd == "newtrack" and args and args[0] in ("midi", "audio"):
+        return [{"op": "track.create", "id": new_id(), "kind": args[0], "after": last_track or "end",
+                 "name": " ".join(args[1:]) or "Test " + args[0]}]
+    if cmd in ("deltrack", "deldevice", "delclip") and len(args) == 1:
+        return [{"op": {"deltrack": "track", "deldevice": "device", "delclip": "clip"}[cmd] + ".delete", "id": args[0]}]
+    if cmd == "newdevice" and len(args) >= 2:
+        name = " ".join(args[1:])
+        return [{"op": "device.insert", "id": new_id(), "track": args[0], "after": None, "name": name, "class": name,
+                 "params": []}]
+    if cmd == "newclip" and len(args) in (2, 3):
+        try:
+            slot = int(args[1])
+        except ValueError:
+            raise ValueError("slot must be a whole number (0 = first scene)")
+        return [{"op": "clip.create", "id": new_id(), "track": args[0], "place": ["slot", slot],
+                 "length": num(args[2]) if len(args) == 3 else 4.0, "name": "Test clip", "notes": []}]
+    if cmd == "rename" and len(args) >= 3 and args[0] in ("track", "device", "clip"):
+        key = {"track": "track", "device": "device", "clip": "clip"}[args[0]]
+        return [{"op": args[0] + ".set", key: args[1], "prop": "name", "value": " ".join(args[2:])}]
     if cmd == "raw" and args:
         op = json.loads(line.split(None, 1)[1])
         return op if isinstance(op, list) else [op]
@@ -116,6 +152,7 @@ class TestGuest(object):
         self.sent = {}        # lseq -> time sent, to report the round trip
         self.fight = self.mirror = False
         self.tracks, self.devices, self.clips = set(), {}, set()
+        self.last_track = None
 
     def submit(self, ops):
         for op in ops:
@@ -151,12 +188,28 @@ class TestGuest(object):
         return {k: v for k, v in op.items() if k not in ("seq", "by", "lseq")}
 
     def _remember(self, op):
+        kind = op.get("op")
         if op.get("track"):
             self.tracks.add(op["track"])
-        if op.get("op") == "param.set":
+        if kind == "param.set":
             self.devices.setdefault(op.get("device"), set()).add(op.get("index"))
-        if op.get("op") == "notes.edit":
+        elif kind == "notes.edit" or kind == "clip.set":
             self.clips.add(op.get("clip"))
+        elif kind == "device.set":
+            self.devices.setdefault(op.get("device"), set())
+        elif kind == "track.create":
+            self.tracks.add(op.get("id"))
+            self.last_track = op.get("id")
+        elif kind == "device.insert":
+            self.devices.setdefault(op.get("id"), set())
+        elif kind == "clip.create":
+            self.clips.add(op.get("id"))
+        elif kind == "track.delete":
+            self.tracks.discard(op.get("id"))
+        elif kind == "device.delete":
+            self.devices.pop(op.get("id"), None)
+        elif kind == "clip.delete":
+            self.clips.discard(op.get("id"))
 
     def ids_text(self):
         lines = ["tracks:  " + (" ".join(sorted(self.tracks)) or "(none yet: move a fader in Live)")]
@@ -177,7 +230,7 @@ class TestGuest(object):
     def handle(self, line):
         """Run one console line; returns False to quit."""
         try:
-            result = parse(line)
+            result = parse(line, lambda: "%s.%s" % (self.peer, secrets.token_hex(3)), self.last_track)
         except ValueError as e:
             self.out("?? %s" % e)
             return True
@@ -185,6 +238,7 @@ class TestGuest(object):
             if result:
                 for op in result:
                     self.out("-> %s" % describe(op))
+                    self._remember(op)
                 self.submit(result)
             return True
         cmd = result[0]

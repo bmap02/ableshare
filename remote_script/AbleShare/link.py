@@ -14,7 +14,7 @@ import time
 from .ids import app_dir
 
 PROTO = 1
-MAX_LINE = 1 << 20
+MAX_LINE = 16 << 20  # must match the companion
 IN_PROGRESS = {0, errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY, 10035, 10036}  # 1003x: Winsock codes
 
 
