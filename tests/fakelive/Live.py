@@ -188,6 +188,23 @@ class ClipSlot(_Obj):
         self.set_clip(None)
 
 
+class View(object):
+    """Track.view / Song.view: what the user has selected."""
+
+    def __init__(self):
+        self.selected_device = None
+        self.selected_track = None
+
+    def select_device(self, device):
+        if self.selected_track is not None:
+            self.selected_track.view.selected_device = device
+
+
+def new_device(name):
+    return Device(name, [DeviceParameter("Device On", 1.0, is_quantized=True),
+                         DeviceParameter("A", 0.5), DeviceParameter("B", 0.0)], name.replace(" ", ""))
+
+
 class Track(_Obj):
     _watched = ("mute", "devices", "arrangement_clips", "name")
 
@@ -198,6 +215,7 @@ class Track(_Obj):
         self.solo = False
         self.has_midi_input = midi
         self.is_foldable = False
+        self.view = View()
         self.mixer_device = MixerDevice()
         self.devices = []
         self.clip_slots = [ClipSlot() for _ in range(slots)]
@@ -207,8 +225,7 @@ class Track(_Obj):
     def insert_device(self, device_name, index):
         if device_name.startswith("VST"):
             raise RuntimeError("only native devices can be inserted")
-        device = Device(device_name, [DeviceParameter("Device On", 1.0, is_quantized=True),
-                                      DeviceParameter("A", 0.5), DeviceParameter("B", 0.0)], device_name.replace(" ", ""))
+        device = new_device(device_name)
         self.devices = self.devices[:index] + [device] + self.devices[index:]
         return device
 
@@ -223,12 +240,32 @@ class Track(_Obj):
     def delete_clip(self, clip):
         self.arrangement_clips = [c for c in self.arrangement_clips if c is not clip]
 
+    def duplicate_clip_to_arrangement(self, clip, start_time):
+        copy_ = MidiClip(clip.name, clip.is_midi_clip, start_time, clip.length)
+        for n in clip._notes.values():
+            copy_.add_new_notes((MidiNoteSpecification(n.pitch, n.start_time, n.duration, n.velocity),))
+        self.arrangement_clips = sorted(self.arrangement_clips + [copy_], key=lambda c: c.start_time)
+        return copy_
+
+
+def old_live(song):
+    """Make a song behave like Live 12.1.0: no insert_device or create_midi_clip on its tracks (now or new)."""
+    for track in song.tracks:
+        track.insert_device = track.create_midi_clip = None
+    original = song._insert
+
+    def insert(track, index):
+        track.insert_device = track.create_midi_clip = None
+        return original(track, index)
+    song._insert = insert
+
 
 class Song(_Obj):
     _watched = ("tempo", "tracks")
 
     def __init__(self, tracks=None):
         _Obj.__init__(self)
+        self.view = View()
         self.tempo = 120.0
         self.tracks = tracks if tracks is not None else []
 
@@ -245,6 +282,10 @@ class Song(_Obj):
 
     def delete_track(self, index):
         self.tracks = self.tracks[:index] + self.tracks[index + 1:]
+
+    def move_device(self, device, track, index):
+        devices = [d for d in track.devices if d is not device]
+        track.devices = devices[:index] + [device] + devices[index:]
 
     def _coerce(self, name, value):
         if name == "tempo":
@@ -288,9 +329,44 @@ def duplicate_track(track):
     return reload(holder).tracks[0]
 
 
+class BrowserItem(object):
+    def __init__(self, name, children=(), loadable=True):
+        self.name, self.children = name, list(children)
+        self.is_loadable, self.is_folder = loadable, not loadable
+
+
+class Browser(object):
+    """Live's browser: loading puts the device on the selected track, a moment later (when listeners are delivered)."""
+
+    def __init__(self, app):
+        self.app = app
+        self.loads = []
+        self.instruments = BrowserItem("Instruments", [BrowserItem("Operator"), BrowserItem("Wavetable")], False)
+        self.audio_effects = BrowserItem("Audio Effects", [
+            BrowserItem("Filters", [BrowserItem("Auto Filter")], False), BrowserItem("Reverb")], False)
+        self.midi_effects = BrowserItem("MIDI Effects", [BrowserItem("Arpeggiator")], False)
+        self.plugins = BrowserItem("Plug-Ins", [BrowserItem("VST3", [BrowserItem("Serum")], False)], False)
+        self.never_loads = set()  # names that "fail to load" in a test
+
+    def load_item(self, item):
+        song = self.app.document
+        target = song.view.selected_track
+        anchor = target.view.selected_device if target is not None else None
+        self.loads.append((item.name, target, anchor))
+        if target is None or item.name in self.never_loads:
+            return
+
+        def appear():
+            devices = list(target.devices)
+            at = devices.index(anchor) + 1 if anchor in devices else len(devices)
+            target.devices = devices[:at] + [new_device(item.name)] + devices[at:]
+        _pending.append(appear)
+
+
 class _App(object):
     def __init__(self):
         self.document = Song()
+        self.browser = Browser(self)
 
     def get_document(self):
         return self.document

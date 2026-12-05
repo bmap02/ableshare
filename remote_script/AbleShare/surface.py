@@ -11,7 +11,7 @@ from .ids import peer_id
 from .link import Link
 from .watcher import Watcher
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 ERROR_REPEAT_SECONDS = 10.0  # the same traceback is logged at most this often, so a bad tick can't flood Log.txt
 DIFF_BUDGET = 0.010          # seconds per tick for finding local edits
 APPLY_BUDGET = 0.010         # seconds per tick for applying remote edits
@@ -40,13 +40,22 @@ def probe(song):
             parts.append("equal reads %s" % ("yes" if song.tracks[0] == song.tracks[0] else "no"))
         except Exception as e:
             parts.append("equal reads failed: %s" % e)
-    # what this Live offers for structural edits from peers
-    apis = [("song", song, "create_midi_track"), ("song", song, "delete_track"), ("track", track, "insert_device"),
-            ("track", track, "delete_device"), ("track", track, "create_midi_clip"), ("track", track, "delete_clip")]
+    # what this Live offers for structural edits from peers, and which way each will be done
+    def has(obj, name):
+        return obj is not None and callable(getattr(obj, name, None))
     slot = track.clip_slots[0] if track is not None and len(track.clip_slots) else None
-    apis += [("slot", slot, "create_clip"), ("slot", slot, "delete_clip")]
-    missing = [name for _, obj, name in apis if obj is not None and not callable(getattr(obj, name, None))]
-    parts.append("structure API: %s" % ("all present" if not missing else "missing " + " ".join(missing)))
+    basics = [(song, "create_midi_track"), (song, "delete_track"), (track, "delete_device"), (track, "delete_clip"),
+              (slot, "create_clip"), (slot, "delete_clip")]
+    missing = [name for obj, name in basics if obj is not None and not has(obj, name)]
+    if track is not None:
+        browser = getattr(Live.Application.get_application(), "browser", None)
+        parts.append("devices via %s" % ("insert_device" if has(track, "insert_device") else
+                                         "browser" if browser is not None else "nothing (missing)"))
+        parts.append("arrangement clips via %s" % ("create_midi_clip" if has(track, "create_midi_clip") else
+                                                   "session copy" if has(track, "duplicate_clip_to_arrangement") else
+                                                   "nothing (missing)"))
+        parts.append("move_device %s" % ("yes" if has(song, "move_device") else "no"))
+    parts.append("other structure API %s" % ("present" if not missing else "missing " + " ".join(missing)))
     return ", ".join(parts)
 
 

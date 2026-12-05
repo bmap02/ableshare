@@ -265,7 +265,15 @@ devices inside racks.
 become create/delete ops (a new or duplicated track is sent with its devices and clips; devices carry all parameter
 values, clips all their notes), and name changes become renames. Applying a peer's create or delete rebuilds the
 model at once with the peer's IDs, so Live's later notifications echo nothing. Creates say "after this ID" rather
-than an index. Startup log line `structure API:` says whether this Live has every call needed.
-Known gaps: plugins (VST/AU) and Max for Live devices can't be inserted for a peer (reported, not crashed); group
+than an index. On Live before 12.3 (no `insert_device`) devices from peers are loaded through Live's browser — this also works
+for plugins and Max for Live devices that are installed on the receiving PC: the target track is selected for an
+instant (your selection is put back at once), the op waits up to ~5 s for the device to appear while other edits keep
+flowing, edits to that device wait for it, and the model claims it so it isn't echoed. It lands at the end of the
+chain unless Live has `move_device`. Without `create_midi_clip`, an Arrangement MIDI clip is created as an empty
+Session clip in a free slot, copied into the Arrangement and removed (needs one free slot on that track).
+The startup line `probe: …` says which way this Live will do each (`devices via insert_device|browser`,
+`arrangement clips via create_midi_clip|session copy`). Browser loading follows the approach used by SameSet,
+learned from reading its Remote Script; the code here is our own.
+Known gaps: plugin *settings* only travel as the parameters Live exposes (presets come with Phase 6); group
 tracks can't be created through Live's API; audio clips wait for Phase 6; moving tracks/devices isn't synced (IDs
 keep everything correct regardless of order); contents of racks (chains) aren't synced yet.

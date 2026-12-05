@@ -127,10 +127,11 @@ class RemoteStructure(SyncTest):
         self.assertEqual(len(self.song.tracks), 2)
 
     def test_missing_live_api_is_reported_not_crashed(self):
-        self.track.create_midi_clip = None  # an older Live
+        self.track.create_midi_clip = self.track.duplicate_clip_to_arrangement = None  # a very old Live
         self.tick([{"op": "clip.create", "id": "peer.c1", "track": self.tid(0), "place": ["arr", 4.0], "length": 4,
                     "name": "", "notes": []}])
-        self.assertIn("no create_midi_clip", self.applier.issues[0]["error"])
+        self.assertIn("no duplicate_clip_to_arrangement", self.applier.issues[0]["error"])
+        self.assertFalse(self.track.clip_slots[1].has_clip)  # the temporary Session clip was removed
 
     def test_edits_to_a_deleted_object_are_ignored(self):
         tid = self.tid(0)
@@ -138,6 +139,85 @@ class RemoteStructure(SyncTest):
                    {"op": "mixer.set", "track": tid, "param": "volume", "value": 0.1},
                    {"op": "track.delete", "id": tid}])  # deleted twice: the second is ignored too
         self.assertEqual((self.applier.missing, self.applier.issues), (2, []))
+
+
+class OldLive(SyncTest):
+    """Live 12.1.0: no insert_device (devices load through the browser) and no create_midi_clip."""
+
+    def setUp(self):
+        SyncTest.setUp(self)
+        Live.old_live(self.song)
+        self.app = Live._App()
+        self.app.document = self.song
+        self.applier.app = self.app
+        self.song.view.selected_track = self.song.tracks[1]  # the user is looking at Drums
+
+    def insert(self, **extra):
+        op = {"op": "device.insert", "id": "peer.d1", "track": self.tid(0), "after": self.did(0, 0), "name": "Sweep",
+              "class": "Auto Filter", "params": [1.0, 0.7, 0.2]}
+        op.update(extra)
+        return op
+
+    def test_device_loads_through_the_browser_without_echo(self):
+        self.assertEqual(self.tick([self.insert()]), [])
+        self.assertEqual(len(self.applier.parked), 1)          # waiting for Live to load it
+        self.assertIs(self.song.view.selected_track, self.song.tracks[1])  # selection put back at once
+        self.assertEqual(self.app.browser.loads[0][:2], ("Auto Filter", self.track))
+        for _ in range(4):
+            self.assertEqual(self.tick(), [])                   # appears, gets the peer's ID, never echoed
+        device = self.track.devices[1]
+        self.assertEqual((device.name, [p.value for p in device.parameters]), ("Sweep", [1.0, 0.7, 0.2]))
+        self.assertEqual(self.did(0, 1), "peer.d1")
+        self.assertEqual((self.applier.parked, self.applier.issues, self.watcher.model.claims[self.tid(0)]), ([], [], []))
+
+    def test_edits_to_a_loading_device_wait_for_it(self):
+        self.tick([self.insert(), {"op": "param.set", "device": "peer.d1", "index": 1, "value": 0.33},
+                   {"op": "song.set", "prop": "tempo", "value": 101}])
+        self.assertEqual(self.song.tempo, 101.0)               # other ops didn't wait
+        self.assertEqual(len(self.applier.held), 1)
+        for _ in range(4):
+            self.tick()
+        self.assertEqual(self.track.devices[1].parameters[1].value, 0.33)
+        self.assertEqual(self.applier.missing, 0)
+
+    def test_device_lands_in_its_position(self):
+        self.tick([self.insert(after=None)])  # should go first, but the browser loads it after the synth
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(self.did(0, 0), "peer.d1")
+
+    def test_plugins_load_through_the_browser_too(self):
+        self.tick([self.insert(**{"class": "Serum", "name": "Serum"})])
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(self.track.devices[1].name, "Serum")
+
+    def test_missing_or_failed_loads_are_reported(self):
+        self.app.browser.never_loads.add("Reverb")
+        self.tick([self.insert(**{"class": "Nonexistent"}), self.insert(id="peer.d2", **{"class": "Reverb"})])
+        for _ in range(60):
+            self.tick()
+        errors = [i["error"] for i in self.applier.issues]
+        self.assertTrue(any("not in Live's browser" in e for e in errors))
+        self.assertTrue(any("did not load" in e for e in errors))
+        self.assertEqual(self.applier.parked, [])
+
+    def test_arrangement_clip_through_a_temporary_session_clip(self):
+        self.assert_no_echo([{"op": "clip.create", "id": "peer.c1", "track": self.tid(0), "place": ["arr", 32.0],
+                              "length": 4.0, "name": "Outro", "notes": [{"id": "peer.n1", "pitch": 50, "start": 1, "dur": 1}]}])
+        clip = self.track.arrangement_clips[-1]
+        self.assertEqual((clip.start_time, clip.name, [n.pitch for n in clip._notes.values()]), (32.0, "Outro", [50]))
+        self.assertEqual(sum(s.has_clip for s in self.track.clip_slots), 1)  # only the clip that was there before
+        self.assertEqual(list(self.watcher.model.clips_by_id["peer.c1"].notes), ["peer.n1"])
+
+    def test_arrangement_clip_needs_a_free_slot(self):
+        for slot in self.track.clip_slots:
+            if not slot.has_clip:
+                slot.create_clip(1.0)
+        self.tick()
+        self.tick([{"op": "clip.create", "id": "peer.c1", "track": self.tid(0), "place": ["arr", 32.0], "length": 4.0,
+                    "name": "", "notes": []}])
+        self.assertIn("free Session slot", self.applier.issues[0]["error"])
 
 
 class TwoPeers(SessionTest):

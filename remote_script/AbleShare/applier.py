@@ -6,14 +6,21 @@ to the same key is diffed first, so it is reported rather than silently overwrit
 """
 
 import time
+import types
 from collections import deque
 
-from .model import Bad, ClipEntry, Missing, number, r
+import Live
+
+from .model import Bad, ClipEntry, Missing, number, r, same
 from .rules import filter_incoming
 from .watcher import op_keys
 
 MAX_QUEUE = 10000
 MAX_NAME = 200
+LOAD_TICKS = 50          # how long (display ticks, ~5 s) to wait for a device Live loads from its browser
+BROWSER_DEPTH = 4        # how deep to look in the browser's device folders
+START_TOLERANCE = 1e-3   # Live keeps clip start times to limited precision
+PARK = "park"            # a multi-tick op yields this while it waits: the ops behind it keep flowing
 MAX_CLIP_BEATS = 100000.0
 
 
@@ -53,9 +60,13 @@ class Ack(int):
 
 class Applier(object):
 
-    def __init__(self, watcher, clock=time.time):
+    def __init__(self, watcher, clock=time.time, app=None):
         self.watcher, self.clock = watcher, clock
+        self.app = app if app is not None else Live.Application.get_application()
         self.queue = deque()
+        self.parked = []        # [generator, op, waiting ids] ops that take several ticks
+        self.held = []          # ops that refer to an object a parked op is still creating
+        self._browser = None    # {(section, name): browser item}, built on first use
         self.issues = []  # ops that could not be applied, for the companion
         self.skipped = 0  # incoming edits held off by my own unacknowledged edit to the same key
         self.missing = 0  # incoming edits whose target is gone
@@ -77,10 +88,15 @@ class Applier(object):
 
     def run(self, budget):
         deadline = self.clock() + budget
+        for item in list(self.parked):  # each waiting op gets one step per tick
+            self._step(item)
         while self.queue and self.clock() < deadline:
             op = self.queue.popleft()
             if isinstance(op, Ack):
                 self.watcher.ack(int(op))
+                continue
+            if isinstance(op, dict) and self._waiting_on(op):
+                self.held.append(op)  # e.g. a param.set for a device that is still loading
                 continue
             try:
                 if not isinstance(op, dict):
@@ -93,11 +109,39 @@ class Applier(object):
                 if op is None:
                     self.skipped += 1
                     continue
-                handler(op)
+                result = handler(op)
+                if isinstance(result, types.GeneratorType):
+                    self._step([result, op, {op.get("id")}], first=True)
             except Missing:
                 self.missing += 1
             except Exception as e:  # a bad op is reported and skipped; the rest keep flowing
                 self.issues.append({"op": op, "error": "%s: %s" % (type(e).__name__, e)})
+
+    def _waiting_on(self, op):
+        refs = {op.get(k) for k in ("id", "device", "track", "clip")}
+        return any(refs & item[2] for item in self.parked)
+
+    def _step(self, item, first=False):
+        """Advance a multi-tick op; when it ends, ops held for it go back to the front of the queue."""
+        generator, op = item[0], item[1]
+        done = True
+        try:
+            done = next(generator) != PARK
+        except StopIteration:
+            pass
+        except Missing:
+            self.missing += 1
+        except Exception as e:
+            self.issues.append({"op": op, "error": "%s: %s" % (type(e).__name__, e)})
+        if not done:
+            if first:
+                self.parked.append(item)
+            return
+        if item in self.parked:
+            self.parked.remove(item)
+        released = [h for h in self.held if not self._waiting_on(h)]
+        self.held = [h for h in self.held if h not in released]
+        self.queue.extendleft(reversed(released))
 
     # ------------------------------------------------------------------ ops
 
@@ -171,8 +215,18 @@ class Applier(object):
         after = op.get("after")
         ids = [d.id for d in track.devices]
         index = 0 if after is None else (ids.index(after) + 1 if after in ids else len(ids))
-        call(track.obj, "insert_device", cls, index)
-        obj = track.obj.devices[index]
+        if not callable(getattr(track.obj, "insert_device", None)):  # Live before 12.3
+            return self._load_from_browser(track, did, cls, name, params, index)
+        before = list(track.obj.devices)
+        track.obj.insert_device(cls, index)
+        obj = next((d for d in track.obj.devices if not any(same(d, b) for b in before)), None)
+        if obj is None:
+            raise Unsupported("Live did not create %s" % cls)
+        self._finish_device(obj, name, params)
+        self.watcher.rebuild_track(track.id, expect=[(obj, did, None)])
+
+    @staticmethod
+    def _finish_device(obj, name, params):
         if name and name != str(obj.name):
             try:
                 obj.name = name
@@ -184,7 +238,77 @@ class Applier(object):
                     param.value = clamp(number(value), param)
             except Exception:
                 pass  # a parameter Live refuses keeps its default; drift repair can catch it later
-        self.watcher.rebuild_track(track.id, expect=[(obj, did, None)])
+
+    def _load_from_browser(self, track, did, cls, name, params, index):
+        """Insert a device the way a double-click in Live's browser does (works for plugins too).
+
+        Live remembers the target track the moment load_item is called, so the user's selection is put back at once.
+        The device appears a few ticks later: until then this op is parked (other ops keep flowing) and the model
+        holds a claim, so whenever the new device shows up it gets the peer's ID and isn't reported as a local edit.
+        """
+        item = self.browser_item(cls) or self.browser_item(name)
+        if item is None:
+            raise Unsupported("%s is not in Live's browser on this computer" % cls)
+        before = list(track.obj.devices)
+        self.model.claims.setdefault(track.id, []).append(did)
+        try:
+            view = self.watcher.song.view
+            saved_track = view.selected_track
+            saved_device = getattr(saved_track.view, "selected_device", None) if saved_track is not None else None
+            try:
+                view.selected_track = track.obj
+                anchor = next((d for d in reversed(before) if not getattr(d, "can_have_chains", False)), None)
+                if anchor is not None:
+                    view.select_device(anchor)  # load after a plain device, never into a rack
+                self.app.browser.load_item(item)
+            finally:
+                view.selected_track = saved_track
+                if saved_device is not None:
+                    try:
+                        view.select_device(saved_device)
+                    except Exception:
+                        pass
+            obj = None
+            for _ in range(LOAD_TICKS):
+                obj = next((d for d in track.obj.devices if not any(same(d, b) for b in before)), None)
+                if obj is not None:
+                    break
+                yield PARK
+            if obj is None:
+                raise Unsupported("%s did not load" % cls)
+            if index < len(before) and callable(getattr(self.watcher.song, "move_device", None)):
+                try:
+                    self.watcher.song.move_device(obj, track.obj, index)
+                except Exception:
+                    pass  # it stays at the end of the chain; the IDs still line up
+            self._finish_device(obj, name, params)
+            self.watcher.rebuild_track(track.id, expect=[(obj, did, None)])
+            entry = self.model.devices_by_id.get(did)
+            if entry is not None:  # the watcher may have claimed it before the parameters were set
+                entry.name = str(obj.name)
+                entry.params = [r(p.value) for p in obj.parameters]
+        finally:
+            claims = self.model.claims.get(track.id, [])
+            if did in claims:
+                claims.remove(did)
+
+    def browser_item(self, title):
+        """A loadable browser item by name, from Live's device sections and plugin folders (indexed once)."""
+        if self._browser is None:
+            self._browser = {}
+            browser = self.app.browser
+            for section in ("instruments", "audio_effects", "midi_effects", "max_for_live", "plugins"):
+                node = getattr(browser, section, None)
+                if node is not None:
+                    self._index(node, 0)
+        return self._browser.get(title)
+
+    def _index(self, node, depth):
+        for child in node.children:
+            if child.is_loadable:
+                self._browser.setdefault(child.name, child)
+            elif child.is_folder and depth < BROWSER_DEPTH:
+                self._index(child, depth + 1)
 
     def op_device_delete(self, op):
         device = self.model.device(op.get("id"))
@@ -211,8 +335,11 @@ class Applier(object):
             obj = slots[free[0]].clip
         elif isinstance(place, list) and len(place) == 2 and place[0] == "arr":
             start = number(place[1], "start")
-            call(track.obj, "create_midi_clip", start, length)
-            obj = next((c for c in track.obj.arrangement_clips if abs(c.start_time - start) < 1e-6), None)
+            if callable(getattr(track.obj, "create_midi_clip", None)):
+                track.obj.create_midi_clip(start, length)
+            else:
+                self._arrangement_clip_via_session(track, start, length)
+            obj = next((c for c in track.obj.arrangement_clips if abs(c.start_time - start) < START_TOLERANCE), None)
             if obj is None:
                 raise Bad("Live did not create the Arrangement clip at %s" % start)
         else:
@@ -225,6 +352,19 @@ class Applier(object):
             for note, lid in zip(notes, obj.add_new_notes(tuple(specs))):
                 note_map[lid] = note["id"]
         self.watcher.rebuild_track(track.id, expect=[(obj, cid, note_map)])
+
+    @staticmethod
+    def _arrangement_clip_via_session(track, start, length):
+        """Live without create_midi_clip: make an empty clip in a free Session slot, copy it into the Arrangement,
+        then remove the temporary one. Notes and name are added to the copy afterwards."""
+        slot = next((s for s in track.obj.clip_slots if not s.has_clip), None)
+        if slot is None:
+            raise Unsupported("this Live needs a free Session slot on the track to create an Arrangement clip")
+        slot.create_clip(length)
+        try:
+            call(track.obj, "duplicate_clip_to_arrangement", slot.clip, start)
+        finally:
+            slot.delete_clip()
 
     def op_clip_delete(self, op):
         clip = self.model.clip(op.get("id"))

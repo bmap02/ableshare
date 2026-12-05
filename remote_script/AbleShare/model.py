@@ -261,7 +261,10 @@ class TrackEntry(object):
                 entries.append(old)
                 continue
             expected = find_expected(expect, obj)
+            claim = next((c for c in model.claims.get(self.id, ()) if c not in taken), None)
             saved = stored[i] if i < len(stored) and isinstance(stored[i], list) and len(stored[i]) == 2 else None
+            if expected is None and claim is not None:
+                expected = (obj, claim, None)  # a device Live is loading for a peer (see Applier: browser loading)
             if expected is not None:
                 did = expected[1]
                 taken.add(did)
@@ -341,6 +344,7 @@ class Model(object):
     def __init__(self, song, peer, log=lambda text: None):
         self.song, self.peer, self.log = song, peer, log
         self.tracks = []
+        self.claims = {}  # track ID -> [device IDs] of devices being loaded for a peer: the next new ones get them
         self._store_failed = False
         self._built = False
         self.build()
