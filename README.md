@@ -86,6 +86,24 @@ Restart Live after updating AbleShare so it loads the new script.
 
 If the host quits, the session ends for everyone. Windows may ask to let Python through the firewall the first time.
 
+### Test guest (no second Ableton needed)
+A stand-in guest with no Live behind it. Run it in a second PowerShell window on the host's PC, or on any other
+computer with Python (Ableton not needed) to test a real connection across networks.
+
+1. Start the host as above (`python -m companion host`), with Live open.
+2. In another window: `python -m companion.testguest <ticket>`, then approve it in the host window.
+3. Type `help` in the test guest. Useful commands:
+   - `ids` — IDs it has seen (move a fader or knob in Live first)
+   - `tempo 140`, `vol <track> 0.3`, `pan <track> -0.5`, `mute <track> on`, `param <device> <index> <value>`
+     — send an edit to Live as if a friend made it
+   - `sweep <track>` — moves that track's volume smoothly for 3 s
+   - `fight on` — answers every edit you make in Live with a different value for the same thing (a real clash:
+     both sides must settle on the same value)
+   - `mirror on` — sends your edits back under its own name; `acked … in N ms` shows the round trip
+   - `quit`
+
+It uses its own temporary identity each run, so it can join from the same PC as the host.
+
 ### Solo (testing one PC)
 ```powershell
 python -m companion
@@ -146,6 +164,7 @@ this PC with relays turned off.
 | `companion/session.py` | Host sequencer and guest session |
 | `companion/net.py` | iroh transport |
 | `companion/config.py` | Settings, peer ID, node key |
+| `companion/testguest.py` | Test guest: joins a session without Live, sends and fights edits |
 | `tests/` | Offline tests and the fake Live |
 
 The Remote Script must stay compatible with Live's Python 3.11 and use only the standard library.
@@ -191,7 +210,7 @@ Ops: `song.set` (tempo), `track.set` (mute), `mixer.set` (volume, pan), `param.s
 | 1 | Skeleton: Remote Script ↔ companion over authenticated TCP, fake-Live test harness | ✅ built, tested in Live |
 | 2 | Watching + echo guard: tempo, volume/pan/mute, device parameters, MIDI notes | ✅ built, tested in Live |
 | 3 | Stable IDs surviving reordering, save and reload; peer-prefixed IDs | ✅ built, tested in Live |
-| 4 | Two PCs syncing: host sequencer, conflict rules, iroh, join approval | 🔶 built, offline tests pass; first two-PC test pending |
+| 4 | Two PCs syncing: host sequencer, conflict rules, iroh, join approval | 🔶 built, offline tests pass; test-guest and two-PC tests pending |
 | 5 | Structural ops: create/delete/rename tracks, devices and clips | ⏳ |
 | 6 | Joining mid-session: host sends the `.als` and samples over iroh | ⏳ |
 | 7 | Drift repair: per-track hashes, host resends a track on mismatch | ⏳ |
@@ -217,6 +236,8 @@ to Undo and doesn't mark an unchanged set as modified. Not yet confirmed in Live
 **Phase 4 — two PCs.** Host sequencer and conflict rules, iroh transport, join approval, rate limits. Two bugs found
 by the tests and fixed: an acknowledgement applied before earlier queued ops let an older remote edit overwrite a
 newer local one; a refused joiner's connection closed before the refusal arrived.
+A test guest (`python -m companion.testguest`) can join without a second Ableton; checked end to end as two
+processes on one PC (approval, direct connection, edits acknowledged in 1–2 ms).
 Known gaps: both PCs must open the same saved set; edits from others that arrive while your Live is disconnected
 are missed (Phase 7 repairs this); the session ends when the host leaves. Not yet covered: return tracks, master,
 devices inside racks.
