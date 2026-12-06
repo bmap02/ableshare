@@ -160,8 +160,8 @@ class OldLive(SyncTest):
 
     def test_device_loads_through_the_browser_without_echo(self):
         self.assertEqual(self.tick([self.insert()]), [])
-        self.assertEqual((len(self.applier.parked), self.app.browser.loads), (1, []))  # first tick: browser indexed
-        self.assertEqual(self.tick(), [])
+        self.assertEqual(len(self.applier.parked), 1)
+        self.assertEqual(self.app.browser.loads, [])  # first tick: found in the browser, not loaded yet
         self.assertEqual(len(self.applier.parked), 1)          # waiting for Live to load it
         self.assertIs(self.song.view.selected_track, self.song.tracks[1])  # selection put back at once
         self.assertEqual(self.app.browser.loads[0][:2], ("Auto Filter", self.track))
@@ -189,11 +189,19 @@ class OldLive(SyncTest):
             self.tick()
         self.assertEqual(self.did(0, 0), "peer.d1")
 
-    def test_plugins_load_through_the_browser_too(self):
+    def test_plugins_are_reported_not_searched_for(self):
         self.tick([self.insert(**{"class": "Serum", "name": "Serum"})])
-        for _ in range(3):
+        for _ in range(4):
             self.tick()
-        self.assertEqual(self.track.devices[1].name, "Serum")
+        self.assertIn("plug-ins and Max for Live", self.applier.issues[0]["error"])
+        self.assertEqual(self.app.browser.loads, [])
+
+    def test_only_the_top_of_each_section_is_read(self):
+        self.tick([self.insert(**{"class": "Hidden"})])  # exists only inside a subfolder
+        for _ in range(4):
+            self.tick()
+        self.assertEqual(len(self.applier.issues), 1)
+        self.assertEqual(sum("looking in" in l for l in self.logs), 3)  # one line per section, one section per tick
 
     def test_missing_or_failed_loads_are_reported(self):
         self.app.browser.never_loads.add("Reverb")
@@ -201,7 +209,7 @@ class OldLive(SyncTest):
         for _ in range(60):
             self.tick()
         errors = [i["error"] for i in self.applier.issues]
-        self.assertTrue(any("not in Live's browser" in e for e in errors))
+        self.assertTrue(any("is not one of Live's own devices" in e for e in errors))
         self.assertTrue(any("did not load" in e for e in errors))
         self.assertEqual(self.applier.parked, [])
 

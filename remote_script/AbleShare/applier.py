@@ -18,7 +18,9 @@ from .watcher import op_keys
 MAX_QUEUE = 10000
 MAX_NAME = 200
 LOAD_TICKS = 50          # how long (display ticks, ~5 s) to wait for a device Live loads from its browser
-BROWSER_DEPTH = 4        # how deep to look in the browser's device folders
+# Only the top level of these browser sections is read (Live's own devices sit there). Walking the whole browser,
+# including Max for Live and plug-in folders, crashed Live 12.1.0 (internal assert in Utilities.cpp).
+BROWSER_SECTIONS = ("audio_effects", "instruments", "midi_effects")
 START_TOLERANCE = 1e-3   # Live keeps clip start times to limited precision
 PARK = "park"            # a multi-tick op yields this while it waits: the ops behind it keep flowing
 MAX_CLIP_BEATS = 100000.0
@@ -247,15 +249,10 @@ class Applier(object):
         holds a claim, so whenever the new device shows up it gets the peer's ID and isn't reported as a local edit.
         """
         log = self.watcher.log  # each step is logged before it runs: if Live crashes, Log.txt shows where
-        if self._browser is None:
-            log("browser: indexing devices and plugins")
-            started = self.clock()
-            self.browser_item("")
-            log("browser: %d items indexed in %d ms" % (len(self._browser), (self.clock() - started) * 1000))
-            yield PARK  # the indexing and the loading never share a tick
-        item = self.browser_item(cls) or self.browser_item(name)
+        item = yield from self._find_in_browser(cls)
         if item is None:
-            raise Unsupported("%s is not in Live's browser on this computer" % cls)
+            raise Unsupported("%s is not one of Live's own devices on this computer (plug-ins and Max for Live "
+                              "devices can't be added for a peer on this Live version)" % cls)
         before = list(track.obj.devices)
         self.model.claims.setdefault(track.id, []).append(did)
         try:
@@ -314,23 +311,26 @@ class Applier(object):
         except Exception as e:
             log("browser: could not restore the selection: %s" % e)
 
-    def browser_item(self, title):
-        """A loadable browser item by name, from Live's device sections and plugin folders (indexed once)."""
+    def _find_in_browser(self, title):
+        """A Live device by its browser name. One section per tick, each logged first; found items are cached."""
         if self._browser is None:
             self._browser = {}
-            browser = self.app.browser
-            for section in ("instruments", "audio_effects", "midi_effects", "max_for_live", "plugins"):
-                node = getattr(browser, section, None)
-                if node is not None:
-                    self._index(node, 0)
-        return self._browser.get(title)
-
-    def _index(self, node, depth):
-        for child in node.children:
-            if child.is_loadable:
-                self._browser.setdefault(child.name, child)
-            elif child.is_folder and depth < BROWSER_DEPTH:
-                self._index(child, depth + 1)
+        if title in self._browser:
+            return self._browser[title]
+        log = self.watcher.log
+        for section in BROWSER_SECTIONS:
+            log("browser: looking in %s" % section)
+            node = getattr(self.app.browser, section, None)
+            for child in (node.children if node is not None else ()):
+                if child.name == title:
+                    if not child.is_loadable:
+                        break
+                    log("browser: found %s" % title)
+                    self._browser[title] = child
+                    return child
+            yield PARK  # never read two sections in one tick
+        self._browser[title] = None
+        return None
 
     def op_device_delete(self, op):
         device = self.model.device(op.get("id"))

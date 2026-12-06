@@ -342,8 +342,8 @@ class Browser(object):
         self.app = app
         self.loads = []
         self.instruments = BrowserItem("Instruments", [BrowserItem("Operator"), BrowserItem("Wavetable")], False)
-        self.audio_effects = BrowserItem("Audio Effects", [
-            BrowserItem("Filters", [BrowserItem("Auto Filter")], False), BrowserItem("Reverb")], False)
+        self.audio_effects = BrowserItem("Audio Effects", [BrowserItem("Auto Filter"), BrowserItem("Reverb"),
+                                                           BrowserItem("Presets", [BrowserItem("Hidden")], False)], False)
         self.midi_effects = BrowserItem("MIDI Effects", [BrowserItem("Arpeggiator")], False)
         self.plugins = BrowserItem("Plug-Ins", [BrowserItem("VST3", [BrowserItem("Serum")], False)], False)
         self.never_loads = set()  # names that "fail to load" in a test
