@@ -246,6 +246,13 @@ class Applier(object):
         The device appears a few ticks later: until then this op is parked (other ops keep flowing) and the model
         holds a claim, so whenever the new device shows up it gets the peer's ID and isn't reported as a local edit.
         """
+        log = self.watcher.log  # each step is logged before it runs: if Live crashes, Log.txt shows where
+        if self._browser is None:
+            log("browser: indexing devices and plugins")
+            started = self.clock()
+            self.browser_item("")
+            log("browser: %d items indexed in %d ms" % (len(self._browser), (self.clock() - started) * 1000))
+            yield PARK  # the indexing and the loading never share a tick
         item = self.browser_item(cls) or self.browser_item(name)
         if item is None:
             raise Unsupported("%s is not in Live's browser on this computer" % cls)
@@ -256,22 +263,23 @@ class Applier(object):
             saved_track = view.selected_track
             saved_device = getattr(saved_track.view, "selected_device", None) if saved_track is not None else None
             try:
-                view.selected_track = track.obj
+                if not same(saved_track, track.obj):
+                    log("browser: selecting track %s" % track.id)
+                    view.selected_track = track.obj
                 anchor = next((d for d in reversed(before) if not getattr(d, "can_have_chains", False)), None)
                 if anchor is not None:
+                    log("browser: selecting device %s" % anchor.name)
                     view.select_device(anchor)  # load after a plain device, never into a rack
+                log("browser: loading %s" % item.name)
                 self.app.browser.load_item(item)
+                log("browser: load_item returned")
             finally:
-                view.selected_track = saved_track
-                if saved_device is not None:
-                    try:
-                        view.select_device(saved_device)
-                    except Exception:
-                        pass
+                self._restore_selection(view, saved_track, saved_device, track.obj)
             obj = None
-            for _ in range(LOAD_TICKS):
+            for waited in range(LOAD_TICKS):
                 obj = next((d for d in track.obj.devices if not any(same(d, b) for b in before)), None)
                 if obj is not None:
+                    log("browser: %s appeared after %d ticks" % (item.name, waited))
                     break
                 yield PARK
             if obj is None:
@@ -291,6 +299,20 @@ class Applier(object):
             claims = self.model.claims.get(track.id, [])
             if did in claims:
                 claims.remove(did)
+
+    def _restore_selection(self, view, saved_track, saved_device, target):
+        """Put back only what we changed, and leave it if the user has already moved somewhere else."""
+        log = self.watcher.log
+        try:
+            current = view.selected_track
+            if not same(current, saved_track) and same(current, target):
+                log("browser: restoring the selected track")
+                view.selected_track = saved_track
+            if saved_device is not None and not same(getattr(view.selected_track.view, "selected_device", None), saved_device):
+                log("browser: restoring the selected device")
+                view.select_device(saved_device)
+        except Exception as e:
+            log("browser: could not restore the selection: %s" % e)
 
     def browser_item(self, title):
         """A loadable browser item by name, from Live's device sections and plugin folders (indexed once)."""

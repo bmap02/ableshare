@@ -160,9 +160,12 @@ class OldLive(SyncTest):
 
     def test_device_loads_through_the_browser_without_echo(self):
         self.assertEqual(self.tick([self.insert()]), [])
+        self.assertEqual((len(self.applier.parked), self.app.browser.loads), (1, []))  # first tick: browser indexed
+        self.assertEqual(self.tick(), [])
         self.assertEqual(len(self.applier.parked), 1)          # waiting for Live to load it
         self.assertIs(self.song.view.selected_track, self.song.tracks[1])  # selection put back at once
         self.assertEqual(self.app.browser.loads[0][:2], ("Auto Filter", self.track))
+        self.assertTrue(any("browser: loading Auto Filter" in l for l in self.logs))
         for _ in range(4):
             self.assertEqual(self.tick(), [])                   # appears, gets the peer's ID, never echoed
         device = self.track.devices[1]
