@@ -98,6 +98,7 @@ class Peer(object):
         self.applier = Applier(self.watcher)
         self.bridge = Bridge(self, peer)
         self.connected = True
+        self.issues = []  # everything this Live could not apply
 
     def send(self, msg):  # the Live link, companion -> script
         if not self.connected:
@@ -114,6 +115,7 @@ class Peer(object):
             self.bridge.from_live(ops)
         issues, self.applier.issues = self.applier.issues, []  # as surface.py sends them
         if issues:
+            self.issues.extend(issues)
             self.bridge.from_live_issues(issues)
 
     @property

@@ -8,7 +8,7 @@ Stable IDs
 - While Live runs, a rebuilt track matches its devices and clips to the old entries by Live object identity, so
   reordering or inserting never shifts an ID, and unchanged entries (with their pending model state) are reused.
 - Across save and reload, IDs come back from the set itself: each track stores, under DATA_KEY, its own ID plus
-  the IDs of its devices (in order, with device type) and MIDI clips (by Session slot, and Arrangement start).
+  the IDs of its devices (in order, with device type) and clips (by Session slot, and Arrangement start).
 - A track that arrives carrying an ID already in use (Duplicate, or copied from another set) gets a fresh one;
   the track we already knew keeps it.
 - Notes keep their IDs while Live runs; on reload they are renumbered N0, N1... in start/pitch order.
@@ -30,6 +30,33 @@ NOTE_KEYS = tuple(key for key, _ in NOTE_FIELDS)
 NOTE_DEFAULTS = {"vel": 100.0, "mute": False, "prob": 1.0, "vdev": 0.0, "rvel": 64.0}
 NOTE_SPAN = 100000.0  # beats read per clip; notes beyond this are not synced
 START_TOLERANCE = 1e-6
+# Clip settings that sync (besides the name), in the order they are applied: the switches first, then the loop and
+# markers end-first (moving a region later works), then the rest. Applying makes two passes for what the order refused.
+CLIP_PROPS = ("looping", "loop_end", "loop_start", "end_marker", "start_marker", "muted", "color_index")
+AUDIO_ONLY = ("warping", "warp_mode", "gain", "pitch_coarse", "pitch_fine")
+AUDIO_PROPS = AUDIO_ONLY[:2] + CLIP_PROPS + AUDIO_ONLY[2:]
+# An unwarped audio clip's loop and markers are in seconds, and Live rewrites them itself when the tempo changes:
+# those changes are not anyone's edit and are not sent (one tempo change would send an edit per unwarped clip).
+TEMPO_DRIVEN = ("loop_end", "loop_start", "end_marker", "start_marker")
+INT_PROPS = ("warp_mode", "pitch_coarse", "color_index")
+BOOL_PROPS = ("looping", "muted", "warping")
+
+
+def clip_props(audio):
+    return AUDIO_PROPS if audio else CLIP_PROPS
+
+
+def clip_value(prop, value):
+    """A peer's value for a clip setting, checked before it goes near Live."""
+    if prop in BOOL_PROPS:
+        if not isinstance(value, bool):
+            raise Bad("%s must be true or false" % prop)
+        return value
+    if prop in INT_PROPS:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise Bad("%s must be a whole number" % prop)
+        return value
+    return number(value, prop)
 
 
 class Bad(ValueError):
@@ -105,8 +132,20 @@ def note_value(key, value):
     return number(value, key)
 
 
+def read_props(clip, props):
+    """A clip's settings that sync (loop, markers, mute, colour; for audio also warp, gain, pitch)."""
+    out = {}
+    for key in props:
+        try:
+            out[key] = r(getattr(clip, key))
+        except Exception:
+            pass  # a setting this Live or this clip doesn't have
+    return out
+
+
 class ClipEntry(object):
-    """A MIDI clip's notes under shared note IDs mapped to this machine's Live note IDs."""
+    """A clip. MIDI: its notes under shared note IDs mapped to this machine's Live note IDs. Audio: its file and
+    settings (the file travels separately; see the companion)."""
 
     def __init__(self, cid, obj, new_note_id, note_map=None):
         """note_map: {Live note ID: shared note ID} for a clip just created from a peer's clip.create."""
@@ -114,6 +153,12 @@ class ClipEntry(object):
         self.name = str(obj.name)
         self.place = None  # ("slot", index) or ("arr", start); set by the track
         self.notes, self.sid_of, self.live_of = {}, {}, {}
+        self.audio = bool(getattr(obj, "is_audio_clip", False))
+        self.props = read_props(obj, clip_props(self.audio))
+        self.end = None  # an Arrangement clip's end; set by the track
+        if self.audio:
+            self.file = str(obj.file_path)
+            return
         current = read_notes(obj)
         for lid, sid in (note_map or {}).items():
             if lid in current:
@@ -139,6 +184,8 @@ class ClipEntry(object):
 
     def diff(self):
         """Compare Live's notes with the model; return a notes.edit op or None."""
+        if self.audio:
+            return None
         current = read_notes(self.obj)
         add, modify, seen = [], [], set()
         for lid in sorted(current, key=lambda lid: (current[lid]["start"], current[lid]["pitch"])):
@@ -162,6 +209,8 @@ class ClipEntry(object):
 
     def apply(self, op):
         """Apply a remote notes.edit, then store what Live actually holds for the notes it touched."""
+        if self.audio:
+            raise Bad("%s is an audio clip: it has no notes" % self.id)
         add, modify, remove = op.get("add") or [], op.get("modify") or [], op.get("remove") or []
         if not all(isinstance(x, list) for x in (add, modify, remove)):
             raise Bad("add, modify and remove must be lists")
@@ -231,7 +280,7 @@ def find_expected(expect, obj):
 
 
 class TrackEntry(object):
-    """A track and the IDs of its devices and MIDI clips.
+    """A track and the IDs of its devices and clips.
 
     prev: the entry for the same track before a rebuild. expect: objects just created for a peer (they keep the
     peer's IDs and are not reported as local changes). fresh_devices / fresh_clips: new here, to report.
@@ -247,6 +296,7 @@ class TrackEntry(object):
             self.volume = r(obj.mixer_device.volume.value)
             self.pan = r(obj.mixer_device.panning.value)
         self.fresh_devices, self.fresh_clips = [], []
+        self.recording = False  # a clip on this track is being recorded (left out until it's done)
         stored = stored if prev is None else {}  # saved IDs are only for a freshly loaded set
         self.devices = self._devices(model, prev, stored.get("devices"), taken, expect)
         self.clips = self._clips(model, prev, stored, taken, expect)
@@ -290,8 +340,17 @@ class TrackEntry(object):
         arr = stored.get("arr") if isinstance(stored.get("arr"), list) else []
         entries = []
 
-        def entry_for(obj, saved_id, place):
+        def entry_for(obj, saved_id, place, end=None):
             old = find(prev.clips, obj) if prev else None
+            if getattr(obj, "is_recording", False):
+                self.recording = True  # its length and notes aren't final: it is read once recording stops
+                if old is not None:  # overdubbing into a clip we know: keep it as it was, don't report it gone
+                    taken.add(old.id)
+                    entries.append(old)
+                return
+            if old is not None and place[0] == "arr" and (old.place != place or old.end is None
+                                                          or abs(old.end - end) > START_TOLERANCE):
+                old = None  # same Live clip, but an edge was dragged: sent as a new clip (the old one goes)
             if old is None:
                 expected = find_expected(expect, obj)
                 if expected is not None:
@@ -304,17 +363,16 @@ class TrackEntry(object):
                 if expected is None and prev is not None:
                     self.fresh_clips.append(old)
             taken.add(old.id)
-            old.place, old.track = place, self.id
+            old.place, old.track, old.end = place, self.id, end
             entries.append(old)
 
         for i, slot in enumerate(self.obj.clip_slots):
-            if slot.has_clip and slot.clip.is_midi_clip:
+            if slot.has_clip:
                 entry_for(slot.clip, slots.get(str(i)), ("slot", i))
         for i, clip in enumerate(self.obj.arrangement_clips):
-            if clip.is_midi_clip:
-                saved = arr[i] if i < len(arr) and isinstance(arr[i], list) and len(arr[i]) == 2 else None
-                matches = saved and isinstance(saved[1], (int, float)) and abs(saved[1] - clip.start_time) < START_TOLERANCE
-                entry_for(clip, saved[0] if matches else None, ("arr", r(clip.start_time)))
+            saved = arr[i] if i < len(arr) and isinstance(arr[i], list) and len(arr[i]) == 2 else None
+            matches = saved and isinstance(saved[1], (int, float)) and abs(saved[1] - clip.start_time) < START_TOLERANCE
+            entry_for(clip, saved[0] if matches else None, ("arr", r(clip.start_time)), r(clip.end_time))
         return entries
 
     def stored(self):
@@ -468,5 +526,5 @@ class Model(object):
 
     def clip(self, cid):
         if cid not in self.clips_by_id:
-            raise Missing("no MIDI clip %r" % (cid,))
+            raise Missing("no clip %r" % (cid,))
         return self.clips_by_id[cid]

@@ -45,6 +45,8 @@ class Commands(unittest.TestCase):
         self.assertEqual(parse("newdevice h.t0 max", lambda: "t.5")[0]["name"], "max")  # a device called "max"
         self.assertEqual(parse('share "C:\\My Samples\\Kick 808.wav"'), ("share", "C:\\My Samples\\Kick 808.wav"))
         self.assertEqual(parse("get ABCDEF"), ("get", "abcdef"))
+        self.assertEqual(parse('newaudio h.t1 2 "C:\\My Samples\\Loop.wav"', lambda: "t.9"),
+                         ("newaudio", "h.t1", 2, "C:\\My Samples\\Loop.wav", "t.9"))
         self.assertEqual(parse("deltrack h.t0"), [{"op": "track.delete", "id": "h.t0"}])
         self.assertEqual(parse("newclip h.t0 2")[0]["place"], ["slot", 2])
         self.assertEqual(parse("rename clip h.c1 Big Drop"),

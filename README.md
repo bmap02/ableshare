@@ -107,6 +107,8 @@ computer with Python (Ableton not needed) to test a real connection across netwo
      `newclip <track> <slot>`, `delclip <clip>`, `rename track|device|clip <id> <new name>` — structural edits
    - `order <track> <device> <device> …` — put a track's devices in this order (move a device in Live first: the
      test guest prints the IDs)
+   - `newaudio <track> <slot> <path to a .wav>` — drop a sample into a Session slot of an audio track, as a friend
+     would (your Live gets the file, then the clip)
    - `share <path to a file>` — offer a file to the session (the host fetches it at once and logs `received …`);
      `get <hash>` — fetch a file through the host (with two test guests: one shares, the other gets)
    - `quit`
@@ -218,17 +220,20 @@ the host sends it as soon as someone does.
 
 Ops:
 - edits: `song.set` (tempo), `track.set` (mute, name), `mixer.set` (volume, pan), `param.set` (device parameter by
-  index), `notes.edit` (add / modify / remove notes by note ID), `device.set` (name), `clip.set` (name),
+  index), `notes.edit` (add / modify / remove notes by note ID), `device.set` (name), `clip.set` (name, loop on/off,
+  loop start/end, start/end marker, mute, colour; for audio also warp on/off, warp mode, gain, pitch),
   `device.move` (a track's whole device order), `track.move` (the whole track order; Live's API can't move tracks, so
   receivers are told the order to drag them into)
 - creates: `track.create` (kind, name, after which track), `device.insert` (Live device name, name, all parameter
-  values, after which device), `clip.create` (Session slot or Arrangement start, length, name, all notes)
+  values, after which device), `clip.create` (Session slot or Arrangement start, length, name, all notes; an audio
+  clip has `"kind":"audio"`, its file as `{hash, name, size}` and its settings instead of notes)
 - deletes: `track.delete`, `device.delete`, `clip.delete`
 
 ```json
 {"op":"track.create","id":"kngm.ab12cd","kind":"midi","after":"kngm.7t95i4","name":"Bass"}
 {"op":"device.insert","id":"kngm.d4e5f6","track":"kngm.ab12cd","after":null,"name":"Lead","class":"Operator","source":"native","params":[1.0,0.5]}
 {"op":"clip.create","id":"kngm.c7h8j9","track":"kngm.ab12cd","place":["slot",2],"length":4.0,"name":"Riff","notes":[…]}
+{"op":"clip.create","id":"kngm.a1b2c3","track":"kngm.ef45gh","place":["arr",16.0],"length":4.0,"name":"Drum Loop","kind":"audio","file":{"hash":"<sha-256>","name":"Drum Loop.wav","size":2621440},"props":{"warping":true,"warp_mode":0,"start_marker":0.0,"end_marker":4.0,"loop_start":0.0,"loop_end":4.0,"looping":false,"gain":0.4,"pitch_coarse":0,"pitch_fine":0.0}}
 {"op":"track.delete","id":"kngm.ab12cd"}
 {"op":"device.move","track":"kngm.ab12cd","order":["kngm.d4e5f6","kngm.x1y2z3"]}
 ```
@@ -251,7 +256,7 @@ Ops:
 | 3 | Stable IDs surviving reordering, save and reload; peer-prefixed IDs | ✅ built, tested in Live |
 | 4 | Two PCs syncing: host sequencer, conflict rules, iroh, join approval | ✅ built, tested in Live with the test guest; cross-network test pending |
 | 5 | Structural ops: create/delete/rename tracks, devices and clips | ✅ built, tested in Live with the test guest |
-| 6 | Samples and files: file transfer (done), audio clips, joining with the set and samples, plug-in presets | 🔶 file transfer built and tested (offline, real iroh, and with two test guests: a 2.5 MB sample went friend → host → friend, 0.8 s per leg on one PC) |
+| 6 | Samples and files: file transfer (done), audio clips (built), joining with the set and samples, plug-in presets | 🔶 file transfer tested in use (a 2.5 MB sample went friend → host → friend, 0.8 s per leg on one PC); audio clips pass offline tests, Live test pending |
 | 7 | Drift repair: per-track hashes, host resends a track on mismatch | ⏳ |
 | 8 | Per-user undo with inverse ops | ⏳ |
 | 9 | UI (host/join, approve, roster, direct/relay + ping, chat) and one-click installer | ⏳ |
@@ -333,5 +338,33 @@ reorder reached the guest, and a guest's order was applied (Live kept Serum firs
 Moving an Arrangement MIDI clip needs no op of its own: Live replaces the clip with a new one at the new position, so
 it syncs as `clip.delete` + `clip.create` (with all notes; the clip gets a new ID). Confirmed in Live 12.1.
 Known gaps: plugin *settings* only travel as the parameters Live exposes (presets come with Phase 6); group
-tracks can't be created through Live's API; audio clips wait for Phase 6; track order can't be synced (see above);
-contents of racks (chains) aren't synced yet.
+tracks can't be created through Live's API; track order can't be synced (see above); contents of racks (chains)
+aren't synced yet.
+
+**Phase 6 — samples and audio clips.** Audio clips (Session and Arrangement) are watched like MIDI clips. A new one
+is sent as `clip.create` with `"kind":"audio"`, its settings (markers, loop, warp, gain, pitch) and its file: the
+companion replaces the local path with the file's `{hash, name, size}` and shares the file first (later ops wait, so
+the order holds; the path never leaves the PC). A receiving companion gives Live the path where the file is, or will
+be once fetched, and starts fetching it; a path sent by a peer is never passed to Live. The Remote Script parks the
+clip until the file exists (up to ~10 minutes; other edits keep flowing, edits to that clip wait), then creates it
+with `ClipSlot.create_audio_clip` or `Track.create_audio_clip` (both in Live 12.1; the startup probe reports them).
+An Arrangement clip's `length` in `clip.create` is its length **on the timeline** (end − start; it may play its loop
+several times), not Live's `length`, which is the loop. Live makes an Arrangement audio clip from a file as long as
+the file, and neither loop nor markers change that afterwards; when that's wrong, a temporary Session clip in a free
+slot is set to loop over exactly the wanted length, copied into the Arrangement (the copy is as long as the loop),
+removed, and the peer's real loop and markers are set on the copy. Moving an Arrangement audio clip syncs like a MIDI
+one (delete + create).
+
+Clip settings (0.6.3), for MIDI and audio clips: loop on/off, loop start/end, start/end markers, mute and colour, and
+for audio also warp on/off, warp mode, gain and pitch, are sent with a new clip and as `clip.set` when changed later
+(applied in a fixed order, twice, because Live refuses a marker that would pass the other one). An **unwarped** audio
+clip's loop and markers are in seconds and Live rewrites them itself on every tempo change, so those changes are not
+sent (switching Warp on is). A clip **being recorded** is left out until recording stops (Live reports a meaningless
+length meanwhile; the track is re-checked every tick while it records), then sent with its real length and notes; a
+known clip being overdubbed is kept, not reported deleted. Dragging an Arrangement clip's **edge** keeps the same Live
+clip with a new start or end, so it is sent as delete + create — once, after the edges have been still for ~0.5 s
+(0.6.4: Live reports an edge drag ~10 times a second; one test drag sent 27 re-creates, all with the loop length
+instead of the timeline length). These follow lessons in SameSet's Remote Script
+(its recording guard, its tempo-rescaling flood with unwarped clips); the code here is our own. A clip setting a Live
+version offers no listener for is logged once and not watched. Not yet: samples inside devices (Simpler, Drum Rack),
+warp markers, launch settings.

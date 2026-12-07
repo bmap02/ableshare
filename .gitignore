@@ -13,8 +13,9 @@ venv/
 Thumbs.db
 .DS_Store
 
-# Local notes about other products (kept out of the repo)
+# Local notes (kept out of the repo)
 docs/sameset-notes.md
+docs/session-notes.md
 
 # Live sets and runtime files that may end up here while testing
 *.als

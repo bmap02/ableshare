@@ -1,14 +1,16 @@
 """Watcher: Live listeners mark keys dirty; each tick the dirty keys are re-read and diffed against the model.
 
 Listeners are only hints (Live sends them late and merges them, and the set must not be changed inside them).
-The truth is the difference between Live and the model. Structural changes (tracks, devices, MIDI clips added or
+The truth is the difference between Live and the model. Structural changes (tracks, devices, clips added or
 removed) rebuild that part of the model; whatever the rebuild finds that the applier didn't create or delete
 for a peer is a local edit and becomes create/delete ops. IDs of unchanged objects are kept (see model.py).
 """
 
 import time
 
-from .model import Model, r, user_driven
+from .model import TEMPO_DRIVEN, Model, clip_props, r, user_driven
+
+EDGE_SETTLE_TICKS = 5  # ~0.5 s without the edges moving
 from .rules import edit_keys
 
 
@@ -70,6 +72,7 @@ class Watcher(object):
         self.binder = Binder()
         self.dirty = {}         # ordered set of value keys to re-read
         self.structure = set()  # "song" or a track id whose tracks/devices/clips changed
+        self.settling = {}      # track id -> ticks until an Arrangement clip edge being dragged counts as done
         self.outbox = []        # ops for the companion
         self.lseq = 0           # number of my last op; the companion reports back how far the host has stamped
         self.acked = 0
@@ -108,13 +111,37 @@ class Watcher(object):
             for i, param in enumerate(device.obj.parameters):
                 listen(tid, param, "value", self._marker(("param", device.id, i)))
         for clip in entry.clips:
-            listen(tid, clip.obj, "notes", self._marker(("notes", clip.id)))
+            if not clip.audio:
+                listen(tid, clip.obj, "notes", self._marker(("notes", clip.id)))
             listen(tid, clip.obj, "name", self._marker(("clip", clip.id, "name")))
+            for prop in clip_props(clip.audio):
+                self._listen_if_offered(tid, clip.obj, prop, self._marker(("clip", clip.id, prop)))
+            if clip.place[0] == "arr":  # an edge dragged in the Arrangement changes these, not the clip list
+                self._listen_if_offered(tid, clip.obj, "start_time", self._edge_marker(tid))
+                self._listen_if_offered(tid, clip.obj, "end_time", self._edge_marker(tid))
+
+    def _edge_marker(self, tid):
+        """Live reports an edge drag many times a second: the track is read once the edges have been still a while."""
+        return lambda: self.settling.__setitem__(tid, EDGE_SETTLE_TICKS)
+
+    def _listen_if_offered(self, group, obj, prop, callback):
+        """For settings a Live version may not offer a listener for: without one, that setting just isn't watched."""
+        try:
+            self.binder.listen(group, obj, prop, callback)
+        except Exception:
+            if prop not in self._reported:
+                self._reported.add(prop)
+                self.log("this Live can't watch clip %s" % prop)
 
     # ------------------------------------------------------------------ per tick
 
     def process(self, budget):
         """Diff dirty keys until the time budget runs out; ops go to self.outbox."""
+        for tid in list(self.settling):
+            self.settling[tid] -= 1
+            if self.settling[tid] <= 0:
+                del self.settling[tid]
+                self.structure.add(tid)
         self._rebuild_structure()
         deadline = self.clock() + budget
         while self.dirty and self.clock() < deadline:
@@ -153,6 +180,7 @@ class Watcher(object):
         changes = self.model.build(expect, gone)
         self._bind_all()
         self._report(changes)
+        self.structure.update(t.id for t in self.model.tracks if t.recording)
 
     def rebuild_track(self, tid, expect=(), gone=(), order_ok=False):
         changes = self.model.rebuild_track(tid, expect, gone, order_ok)
@@ -160,6 +188,8 @@ class Watcher(object):
         entry = self.model.tracks_by_id.get(tid)
         if entry is not None:
             self._bind_track(entry)
+            if entry.recording:
+                self.structure.add(tid)  # look again next tick: Live says nothing when recording stops
         self._report(changes)
 
     # ------------------------------------------------------------------ internals
@@ -227,8 +257,15 @@ class Watcher(object):
 
     @staticmethod
     def _clip_create(clip):
-        return {"op": "clip.create", "id": clip.id, "track": clip.track, "place": list(clip.place),
-                "length": r(clip.obj.length), "name": clip.name, "notes": clip.note_list()}
+        # an Arrangement clip's length is how long it is on the timeline (it may loop several times), not its loop
+        length = r(clip.obj.end_time - clip.obj.start_time) if clip.place[0] == "arr" else r(clip.obj.length)
+        op = {"op": "clip.create", "id": clip.id, "track": clip.track, "place": list(clip.place),
+              "length": length, "name": clip.name, "props": dict(clip.props)}
+        if clip.audio:  # the companion swaps this local path for the file's hash and shares the file
+            op.update(kind="audio", file=clip.file)
+        else:
+            op["notes"] = clip.note_list()
+        return op
 
     def _diff_key(self, key):
         del self.dirty[key]
@@ -257,6 +294,15 @@ class Watcher(object):
             if value != getattr(entry, prop):
                 setattr(entry, prop, value)
                 return {"op": "track.set", "track": entry.id, "prop": prop, "value": value}
+        elif kind == "clip" and key[2] != "name":
+            clip, prop = model.clips_by_id.get(key[1]), key[2]
+            if clip is None or prop not in clip.props:
+                return None
+            value = r(getattr(clip.obj, prop))
+            if value != clip.props[prop]:
+                clip.props[prop] = value
+                if not (clip.audio and clip.props.get("warping") is False and prop in TEMPO_DRIVEN):
+                    return {"op": "clip.set", "clip": clip.id, "prop": prop, "value": value}
         elif kind in ("device", "clip"):
             entry = (model.devices_by_id if kind == "device" else model.clips_by_id).get(key[1])
             if entry is not None and str(entry.obj.name) != entry.name:

@@ -38,6 +38,8 @@ HELP = """commands:
   deldevice <device>           newclip <track> <slot> [beats]  delclip <clip>
   rename track|device|clip <id> <new name>
   order <track> <device> <device> ...   put a track's devices in this order (move one in Live first to see IDs)
+  newaudio <track> <slot> <path to a .wav>
+                               drop a sample into a Session slot of an audio track, as a friend would
   share <path to a file>       offer a file (e.g. a .wav) to the session: the host fetches it at once
   get <hash>                   fetch a file through the host (use the hash another test guest's share printed)
   raw <json op>                send any op, e.g. raw {"op":"song.set","prop":"tempo","value":128}
@@ -68,6 +70,11 @@ def describe(op):
     elif kind == "device.insert":
         what = "%s %r (%s) on %s, %d params" % (op.get("id"), op.get("name"), op.get("class"), op.get("track"),
                                                 len(op.get("params") or []))
+    elif kind == "clip.create" and op.get("kind") == "audio":
+        info = op.get("file") if isinstance(op.get("file"), dict) else {}
+        what = "%s audio %r on %s at %s, file %s (%.1f MB), get it with: get %s" % (
+            op.get("id"), op.get("name"), op.get("track"), op.get("place"), info.get("name"),
+            (info.get("size") or 0) / 1048576.0, info.get("hash"))
     elif kind == "clip.create":
         what = "%s %r on %s at %s, %s beats, %d notes" % (op.get("id"), op.get("name"), op.get("track"), op.get("place"),
                                                          op.get("length"), len(op.get("notes") or []))
@@ -146,6 +153,12 @@ def parse(line, new_id=lambda: "test.%s" % secrets.token_hex(3), last_track=None
             raise ValueError("slot must be a whole number (0 = first scene)")
         return [{"op": "clip.create", "id": new_id(), "track": args[0], "place": ["slot", slot],
                  "length": num(args[2]) if len(args) == 3 else 4.0, "name": "Test clip", "notes": []}]
+    if cmd == "newaudio" and len(args) >= 3:
+        try:
+            slot = int(args[1])
+        except ValueError:
+            raise ValueError("slot must be a whole number (0 = first scene)")
+        return ("newaudio", args[0], slot, line.split(None, 3)[3].strip().strip('"'), new_id())
     if cmd == "share" and args:
         return ("share", line.split(None, 1)[1].strip().strip('"'))
     if cmd == "get" and len(args) == 1:
@@ -284,6 +297,8 @@ class TestGuest(object):
             asyncio.ensure_future(self.sweep(result[1], result[2]))
         elif cmd == "share":
             asyncio.ensure_future(self.share(result[1]))
+        elif cmd == "newaudio":
+            asyncio.ensure_future(self.new_audio(*result[1:]))
         elif cmd == "get":
             asyncio.ensure_future(self.get(result[1]))
         return True
@@ -299,6 +314,18 @@ class TestGuest(object):
             return
         self.out("   shared %s (%.1f MB). Its hash, for get on another test guest:\n   %s"
                  % (info["name"], info["size"] / 1048576.0, info["hash"]))
+
+    async def new_audio(self, track, slot, path, cid):
+        """Drop a sample into a Session slot, as a friend would: share the file, then send the clip."""
+        if not os.path.isfile(path):
+            self.out("   %s is not a file" % path)
+            return
+        info = await self.session.share(path)
+        op = {"op": "clip.create", "id": cid, "track": track, "place": ["slot", slot], "length": 4.0,
+              "name": os.path.splitext(info["name"])[0], "kind": "audio", "file": info, "props": {}}
+        self.out("-> %s" % describe(op))
+        self._remember(op)
+        self.submit([op])
 
     async def get(self, digest):
         started = self.clock()

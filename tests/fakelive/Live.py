@@ -5,6 +5,7 @@ Values are coerced the way Live does (tempo rounding, parameter clamping and qua
 """
 
 import copy
+import os
 
 _pending = []
 _MISSING = object()
@@ -119,14 +120,52 @@ class Clip(object):
     MidiNoteSpecification = MidiNoteSpecification
 
 
-class MidiClip(_Obj):
+CLIP_SETTINGS = ("looping", "loop_start", "loop_end", "start_marker", "end_marker", "muted", "color_index")
+AUDIO_SETTINGS = ("warping", "warp_mode", "gain", "pitch_coarse", "pitch_fine")
+
+
+class _ClipBase(_Obj):
+    is_recording = False
+
+    @property
+    def end_time(self):  # an Arrangement clip can be shorter or longer on the timeline than its loop (`length`)
+        return self.start_time + self.__dict__.get("timeline", self.length)
+
+    def _settings(self, length):
+        self.looping, self.loop_start, self.loop_end = False, 0.0, length
+        self.start_marker, self.end_marker, self.muted, self.color_index = 0.0, length, False, 0
+
+
+class AudioClip(_ClipBase):
+    """An audio clip: plays a file. Live names it after the file, and makes Arrangement ones the file's full length."""
+    get_data = set_data = None
+    _watched = ("name",) + CLIP_SETTINGS + AUDIO_SETTINGS
+    is_midi_clip, is_audio_clip = False, True
+    FILE_BEATS = 8.0  # every fake file is this long
+
+    def __init__(self, file_path, start_time=0.0, length=FILE_BEATS, name=None):
+        _Obj.__init__(self)
+        self.file_path, self.start_time, self.length = file_path, start_time, length
+        self.name = name if name is not None else os.path.splitext(os.path.basename(file_path))[0]
+        self.warping, self.warp_mode, self.gain, self.pitch_coarse, self.pitch_fine = True, 0, 0.4, 0, 0.0
+        self._settings(length)
+
+    @staticmethod
+    def check(path):
+        if not os.path.isfile(path):
+            raise RuntimeError("Invalid audio file path")
+
+
+class MidiClip(_ClipBase):
     _next_note_id = [1000]  # Live note IDs are per machine; start high so they never look like ours
     get_data = set_data = None  # not offered on clips
-    _watched = ("name",)
+    _watched = ("name",) + CLIP_SETTINGS
+    is_audio_clip = False
 
     def __init__(self, name="Clip", is_midi_clip=True, start_time=0.0, length=4.0):
         _Obj.__init__(self)
         self.name, self.is_midi_clip, self.start_time, self.length = name, is_midi_clip, start_time, length
+        self._settings(length)
         self._notes = {}
 
     def _new_id(self):
@@ -184,6 +223,12 @@ class ClipSlot(_Obj):
             raise RuntimeError("slot already has a clip")
         self.set_clip(MidiClip("", length=length))
 
+    def create_audio_clip(self, path):
+        if self.has_clip or getattr(self, "_midi", True):
+            raise RuntimeError("only an empty slot on an audio track can take an audio clip")
+        AudioClip.check(path)
+        self.set_clip(AudioClip(path))
+
     def delete_clip(self):
         self.set_clip(None)
 
@@ -219,6 +264,8 @@ class Track(_Obj):
         self.mixer_device = MixerDevice()
         self.devices = []
         self.clip_slots = [ClipSlot() for _ in range(slots)]
+        for slot in self.clip_slots:
+            object.__setattr__(slot, "_midi", midi)
         self.arrangement_clips = []
 
     # Live 12 API
@@ -238,10 +285,25 @@ class Track(_Obj):
         self.arrangement_clips = sorted(self.arrangement_clips + [clip], key=lambda c: c.start_time)
         return clip
 
+    def create_audio_clip(self, path, position):
+        if self.has_midi_input:
+            raise RuntimeError("audio clips go on audio tracks")
+        AudioClip.check(path)
+        clip = AudioClip(path, position)
+        self.arrangement_clips = sorted(self.arrangement_clips + [clip], key=lambda c: c.start_time)
+        return clip
+
     def delete_clip(self, clip):
         self.arrangement_clips = [c for c in self.arrangement_clips if c is not clip]
 
     def duplicate_clip_to_arrangement(self, clip, start_time):
+        if clip.is_audio_clip:  # as long on the timeline as the loop, or the markers if it doesn't loop
+            span = clip.loop_end - clip.loop_start if clip.looping else clip.end_marker - clip.start_marker
+            copy_ = AudioClip(clip.file_path, start_time, span, clip.name)
+            for key in CLIP_SETTINGS + AUDIO_SETTINGS:
+                object.__setattr__(copy_, key, getattr(clip, key))
+            self.arrangement_clips = sorted(self.arrangement_clips + [copy_], key=lambda c: c.start_time)
+            return copy_
         copy_ = MidiClip(clip.name, clip.is_midi_clip, start_time, clip.length)
         for n in clip._notes.values():
             copy_.add_new_notes((MidiNoteSpecification(n.pitch, n.start_time, n.duration, n.velocity),))
@@ -297,6 +359,8 @@ class Song(_Obj):
 def reload(song):
     """Simulate saving the set and opening it again: all new objects (and new Live note IDs), same content and data."""
     def clip_copy(clip):
+        if clip.is_audio_clip:
+            return copy.copy(clip)  # shallow is enough: no notes, and a fresh object identity
         new = MidiClip(clip.name, clip.is_midi_clip, clip.start_time, clip.length)
         for n in sorted(clip._notes.values(), key=lambda n: n.note_id):
             new.add_new_notes((MidiNoteSpecification(n.pitch, n.start_time, n.duration, n.velocity, n.mute,

@@ -11,7 +11,7 @@ from .ids import peer_id
 from .link import Link
 from .watcher import Watcher
 
-VERSION = "0.5.9"
+VERSION = "0.6.4"
 ERROR_REPEAT_SECONDS = 10.0  # the same traceback is logged at most this often, so a bad tick can't flood Log.txt
 DIFF_BUDGET = 0.010          # seconds per tick for finding local edits
 APPLY_BUDGET = 0.010         # seconds per tick for applying remote edits
@@ -55,6 +55,11 @@ def probe(song):
                                                    "session copy" if has(track, "duplicate_clip_to_arrangement") else
                                                    "nothing (missing)"))
         parts.append("move_device %s" % ("yes" if has(song, "move_device") else "no"))
+        parts.append("audio clips: session %s, arrangement via %s" % (
+            "yes" if has(slot, "create_audio_clip") else "no",
+            "create_audio_clip" if has(track, "create_audio_clip") else
+            "session copy" if has(slot, "create_audio_clip") and has(track, "duplicate_clip_to_arrangement") else
+            "nothing (missing)"))
     parts.append("other structure API %s" % ("present" if not missing else "missing " + " ".join(missing)))
     return ", ".join(parts)
 

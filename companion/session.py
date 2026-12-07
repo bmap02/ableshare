@@ -199,6 +199,10 @@ class Host(object):
         finally:
             self.asked.discard(digest)
 
+    def need(self, digest):
+        """The host's Live will need this file (a guest's audio clip): fetch it in the background."""
+        asyncio.ensure_future(self.fetch(digest))
+
     def _have(self, member, entries):
         for digest in file_hashes(entries):
             self.owners.setdefault(digest, set()).add(member.peer)
@@ -362,6 +366,7 @@ class Guest(object):
 
     def __init__(self, peer, name, chan, deliver, files=None):
         self.peer, self.name, self.chan, self.deliver, self.files = peer, name, chan, deliver, files
+        self.requested = set()  # hashes we have asked the host for
         self.roster = []
         self.ended = None   # reason the session ended
         self.rtt = None
@@ -398,11 +403,18 @@ class Guest(object):
         self.chan.send({"type": "have", "files": [info]})
         return info
 
+    def need(self, digest):
+        """Our Live will need this file (someone's audio clip): fetch it in the background, once."""
+        if digest not in self.requested:
+            self.requested.add(digest)
+            asyncio.ensure_future(self.get(digest))
+
     async def get(self, digest, timeout=FETCH_SECONDS):
         """A local path for this file, asking the host for it if needed; None if it doesn't come."""
         if self.files.path(digest):
             return self.files.path(digest)
         future = self.files.wait(digest)
+        self.requested.add(digest)
         self.chan.send({"type": "get", "hash": digest})
         try:
             return await asyncio.wait_for(asyncio.shield(future), timeout)

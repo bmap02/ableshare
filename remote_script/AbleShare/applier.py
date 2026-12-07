@@ -5,13 +5,14 @@ late listener for our own write diffs to nothing and is never sent back. Before 
 to the same key is diffed first, so it is reported rather than silently overwritten.
 """
 
+import os
 import time
 import types
 from collections import deque
 
 import Live
 
-from .model import Bad, ClipEntry, Missing, number, r, same
+from .model import Bad, ClipEntry, Missing, clip_props, clip_value, number, r, read_props, same
 from .rules import filter_incoming
 from .watcher import op_keys
 
@@ -30,10 +31,27 @@ MAX_FOLDERS = 400        # most folders one search reads (one per tick: ~40 s)
 START_TOLERANCE = 1e-3   # Live keeps clip start times to limited precision
 PARK = "park"            # a multi-tick op yields this while it waits: the ops behind it keep flowing
 MAX_CLIP_BEATS = 100000.0
+FILE_TICKS = 6000        # how long (~10 min) a peer's audio clip waits for its file to arrive on this PC
+LENGTH_TOLERANCE = 1e-3  # beats
 
 
 class Unsupported(Bad):
     """This Live can't do what the op asks (missing API, plugin, group track)."""
+
+
+def set_clip_props(clip, props):
+    """A peer's clip settings, best effort. Live refuses a marker or loop end that would pass the other one, so a
+    second pass sets whatever the first refused because of the order. Values that aren't valid are skipped."""
+    if not isinstance(props, dict):
+        return
+    for _ in range(2):
+        for key in clip_props(bool(getattr(clip, "is_audio_clip", False))):
+            if key not in props:
+                continue
+            try:
+                setattr(clip, key, clip_value(key, props[key]))
+            except Exception:
+                pass
 
 
 def text(value, what="name"):
@@ -181,11 +199,23 @@ class Applier(object):
         entry.name = str(entry.obj.name)
 
     def op_clip_set(self, op):
-        entry = self.model.clip(op.get("clip"))
-        if op.get("prop") != "name":
-            raise Bad("clip.set supports name")
-        entry.obj.name = text(op.get("value"))
-        entry.name = str(entry.obj.name)
+        entry, prop = self.model.clip(op.get("clip")), op.get("prop")
+        if prop == "name":
+            entry.obj.name = text(op.get("value"))
+            entry.name = str(entry.obj.name)
+            return
+        if prop not in clip_props(entry.audio):
+            raise Bad("clip.set supports name and %s" % ", ".join(clip_props(entry.audio)))
+        try:
+            setattr(entry.obj, prop, clip_value(prop, op.get("value")))
+        except Bad:
+            raise
+        except Exception as e:
+            raise Bad("Live refused %s = %r on %s: %s" % (prop, op.get("value"), entry.id, e))
+        # one setting can move others (a loop end can move the end marker): remember all of them as Live has them
+        entry.props = read_props(entry.obj, clip_props(entry.audio))
+        if entry.place[0] == "arr":
+            entry.place, entry.end = ("arr", r(entry.obj.start_time)), r(entry.obj.end_time)
 
     # ------------------------------------------------------------------ structure
     # Each creates/deletes in Live, then rebuilds that part of the model at once, telling it what was created
@@ -412,6 +442,8 @@ class Applier(object):
         self.watcher.rebuild_track(track.id, gone={device.id})
 
     def op_clip_create(self, op):
+        if op.get("kind") == "audio":
+            return self._audio_clip_create(op)
         cid = new_object_id(op, self.model.clips_by_id)
         track = self.model.track(op.get("track"))
         place, length = op.get("place"), number(op.get("length"), "length")
@@ -442,11 +474,82 @@ class Applier(object):
         name = text(op.get("name", ""))
         if name:
             obj.name = name
+        set_clip_props(obj, op.get("props"))
         note_map = {}
         if specs:
             for note, lid in zip(notes, obj.add_new_notes(tuple(specs))):
                 note_map[lid] = note["id"]
         self.watcher.rebuild_track(track.id, expect=[(obj, cid, note_map)])
+
+    def _audio_clip_create(self, op):
+        """A peer's audio clip. The companion has put the local path of its file in "file"; the file appears there
+        only once it has arrived complete, so this op waits (parked: other ops keep flowing, edits to this clip
+        wait for it) until then."""
+        cid = new_object_id(op, self.model.clips_by_id)
+        self.model.track(op.get("track"))
+        place, path, length = op.get("place"), op.get("file"), number(op.get("length"), "length")
+        props = op.get("props") if isinstance(op.get("props"), dict) else {}
+        if not isinstance(path, str) or not os.path.isabs(path):
+            raise Bad("an audio clip needs the local path of its file")
+        slot = isinstance(place, list) and len(place) == 2 and place[0] == "slot" and isinstance(place[1], int)
+        if not slot and not (isinstance(place, list) and len(place) == 2 and place[0] == "arr"):
+            raise Bad("place must be [\"slot\", index] or [\"arr\", start]")
+        start = None if slot else number(place[1], "start")
+        name = os.path.basename(path)
+        for waited in range(FILE_TICKS):
+            if os.path.isfile(path):
+                break
+            if waited == 0:
+                self.watcher.log("waiting for %s to arrive" % name)
+            yield PARK
+        else:
+            raise Unsupported("%s did not arrive in time, so this audio clip was not added" % name)
+        track = self.model.track(op.get("track"))  # it may have been deleted while we waited
+        if slot:
+            slots = list(track.obj.clip_slots)
+            free = [i for i in range(max(0, place[1]), len(slots)) if not slots[i].has_clip]
+            if not free:
+                raise Bad("no free clip slot from %d down on %s" % (place[1], track.id))
+            call(slots[free[0]], "create_audio_clip", path)
+            obj = slots[free[0]].clip
+        else:
+            obj = self._arrangement_audio_clip(track, path, start, length, props)
+        set_clip_props(obj, props)
+        clip_name = text(op.get("name", ""))
+        if clip_name:
+            obj.name = clip_name
+        self.watcher.rebuild_track(track.id, expect=[(obj, cid, None)])
+
+    def _arrangement_audio_clip(self, track, path, start, length, props):
+        """An Arrangement audio clip `length` beats long on the timeline. Live makes one from a file as long as the
+        file, and neither loop nor markers change that later. So when that's wrong, a temporary Session clip that
+        loops over exactly `length` beats is copied into the Arrangement (the copy is as long as the loop) and
+        removed; the peer's real loop and markers are set on the copy afterwards (they don't change its length)."""
+        call(track.obj, "create_audio_clip", path, start)
+        obj = self._arrangement_clip_at(track, start)
+        if props.get("warping") is False or abs((obj.end_time - obj.start_time) - length) <= LENGTH_TOLERANCE:
+            return obj  # right already, or unwarped (its length follows the file in seconds, not beats)
+        temp = next((s for s in track.obj.clip_slots if not s.has_clip), None)
+        if temp is None or not callable(getattr(track.obj, "duplicate_clip_to_arrangement", None)):
+            return obj  # shortcut: no free Session slot on the track, so it stays file length; drift repair can fix it
+        track.obj.delete_clip(obj)
+        temp.create_audio_clip(path)
+        try:
+            clip = temp.clip
+            clip.warping, clip.looping, clip.loop_start, clip.start_marker = True, True, 0.0, 0.0
+            clip.loop_end = length
+            track.obj.duplicate_clip_to_arrangement(clip, start)
+        finally:
+            temp.delete_clip()
+        return self._arrangement_clip_at(track, start)
+
+    @staticmethod
+    def _arrangement_clip_at(track, start):
+        obj = min((c for c in track.obj.arrangement_clips if abs(c.start_time - start) < START_TOLERANCE),
+                  key=lambda c: abs(c.start_time - start), default=None)
+        if obj is None:
+            raise Bad("Live did not create the Arrangement clip at %s" % start)
+        return obj
 
     @staticmethod
     def _arrangement_clip_via_session(track, start, length):

@@ -16,6 +16,96 @@ def kinds(ops):
     return [op["op"] for op in ops]
 
 
+class ClipSettings(SyncTest):
+    """Clip settings after creation, clips being recorded, and edges dragged in the Arrangement."""
+
+    def setUp(self):
+        SyncTest.setUp(self)
+        self.clip = self.track.clip_slots[0].clip
+        self.slot_id = self.cid(0, ("slot", 0))
+
+    def audio_clip(self, **settings):
+        import tempfile
+        fd, path = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
+        self.addCleanup(os.remove, path)
+        self.song.create_audio_track(-1)
+        self.tick()
+        slot = self.song.tracks[-1].clip_slots[0]
+        slot.create_audio_clip(path)
+        for key, value in settings.items():
+            object.__setattr__(slot.clip, key, value)
+        self.tick()
+        return slot.clip, self.watcher.model.tracks[-1].clips[0].id
+
+    def test_a_loop_change_in_live_is_sent(self):
+        self.clip.loop_end = 8.0
+        self.clip.looping = True
+        ops = self.tick()
+        self.assertIn({"op": "clip.set", "clip": self.slot_id, "prop": "loop_end", "value": 8.0}, ops)
+        self.assertIn({"op": "clip.set", "clip": self.slot_id, "prop": "looping", "value": True}, ops)
+        self.assertEqual(self.tick(), [])
+
+    def test_a_peers_setting_is_applied_without_echo(self):
+        self.assert_no_echo([{"op": "clip.set", "clip": self.slot_id, "prop": "muted", "value": True},
+                             {"op": "clip.set", "clip": self.slot_id, "prop": "end_marker", "value": 2.0}])
+        self.assertEqual((self.clip.muted, self.clip.end_marker), (True, 2.0))
+
+    def test_bad_settings_are_refused(self):
+        self.tick([{"op": "clip.set", "clip": self.slot_id, "prop": "muted", "value": "yes"},
+                   {"op": "clip.set", "clip": self.slot_id, "prop": "gain", "value": 0.5},  # a MIDI clip has no gain
+                   {"op": "clip.set", "clip": self.slot_id, "prop": "file_path", "value": "C:\\x.wav"}])
+        self.assertEqual(len(self.applier.issues), 3)
+        self.assertFalse(self.clip.muted)
+
+    def test_audio_settings_are_sent(self):
+        clip, cid = self.audio_clip()
+        clip.gain, clip.pitch_coarse, clip.warp_mode = 0.8, 5, 4
+        ops = self.tick()
+        self.assertEqual(sorted((op["prop"], op["value"]) for op in ops),
+                         [("gain", 0.8), ("pitch_coarse", 5), ("warp_mode", 4)])
+
+    def test_an_unwarped_clips_markers_moved_by_live_are_not_sent(self):
+        clip, cid = self.audio_clip(warping=False)
+        clip.end_marker, clip.loop_end = 3.1, 3.1  # Live rescales them itself after a tempo change
+        self.assertEqual(self.tick(), [])
+        clip.warping = True  # a person switching Warp on is an edit
+        self.assertEqual(self.tick(), [{"op": "clip.set", "clip": cid, "prop": "warping", "value": True}])
+
+    def test_a_clip_being_recorded_is_sent_once_recording_stops(self):
+        slot = self.track.clip_slots[1]
+        slot.create_clip(63072000.0)  # what Live reports while it doesn't know the length yet
+        object.__setattr__(slot.clip, "is_recording", True)
+        self.assertEqual((self.tick(), self.tick()), ([], []))
+        object.__setattr__(slot.clip, "length", 8.0)
+        slot.clip.add_note(60, 0.0)
+        object.__setattr__(slot.clip, "is_recording", False)  # Live says nothing when recording stops
+        [op] = self.tick()
+        self.assertEqual((op["op"], op["length"], len(op["notes"])), ("clip.create", 8.0, 1))
+
+    def test_overdubbing_into_a_known_clip_does_not_delete_it(self):
+        object.__setattr__(self.clip, "is_recording", True)
+        self.track.clip_slots[1].create_clip(4.0)  # something else changes on the track meanwhile
+        ops = self.tick()
+        self.assertEqual(kinds(ops), ["clip.create"])
+        object.__setattr__(self.clip, "is_recording", False)
+        self.clip.add_note(72, 2.0)
+        self.assertEqual(kinds(self.tick() + self.tick()), ["notes.edit"])
+
+    def test_dragging_an_arrangement_clips_edge_sends_it_once_when_done_with_its_timeline_length(self):
+        verse = self.track.arrangement_clips[0]
+        old_id = self.cid(0, ("arr", 0.0))
+        for end in (3.5, 3.0, 2.5, 2.0):  # the right edge dragged in: Live reports it many times a second
+            object.__setattr__(verse, "timeline", end)  # same Live clip; its loop (`length`) stays 4 beats
+            verse._notify("end_time")
+            self.assertEqual(self.tick(), [])  # nothing while the edge is moving
+        ops = []
+        for _ in range(6):
+            ops += self.tick()
+        self.assertEqual(kinds(ops), ["clip.delete", "clip.create"])
+        self.assertEqual((ops[0]["id"], ops[1]["length"]), (old_id, 2.0))
+
+
 class Moves(SyncTest):
     """Reordering devices on a track syncs; reordering tracks can't be done by a script, so it is explained."""
 
