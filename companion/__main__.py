@@ -83,6 +83,8 @@ async def run(args):
             bridge.from_live(msg["ops"])
         else:
             log_live(msg)
+            if msg.get("type") == "issues":
+                bridge.from_live_issues(msg.get("issues"))
 
     live = LiveLink(on_message=from_live, on_connect=bridge.live_connected)
     bridge.live = live

@@ -37,6 +37,12 @@ class Commands(unittest.TestCase):
         self.assertEqual(op, {"op": "track.create", "id": "t.1", "kind": "midi", "after": "h.t0", "name": "Keys"})
         [op] = parse("newdevice h.t0 Auto Filter", lambda: next(ids))
         self.assertEqual((op["op"], op["class"], op["track"]), ("device.insert", "Auto Filter", "h.t0"))
+        self.assertNotIn("source", op)
+        [op] = parse("newdevice h.t0 max LFO", lambda: "t.3")
+        self.assertEqual((op["name"], op["class"], op["source"]), ("LFO", "Max Audio Effect", "max"))
+        [op] = parse("newdevice h.t0 plugin Pro-Q 3", lambda: "t.4")
+        self.assertEqual((op["name"], op["source"]), ("Pro-Q 3", "plugin"))
+        self.assertEqual(parse("newdevice h.t0 max", lambda: "t.5")[0]["name"], "max")  # a device called "max"
         self.assertEqual(parse("deltrack h.t0"), [{"op": "track.delete", "id": "h.t0"}])
         self.assertEqual(parse("newclip h.t0 2")[0]["place"], ["slot", 2])
         self.assertEqual(parse("rename clip h.c1 Big Drop"),

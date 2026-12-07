@@ -102,7 +102,8 @@ computer with Python (Ableton not needed) to test a real connection across netwo
    - `fight on` — answers every edit you make in Live with a different value for the same thing (a real clash:
      both sides must settle on the same value)
    - `mirror on` — sends your edits back under its own name; `acked … in N ms` shows the round trip
-   - `newtrack midi Keys`, `deltrack <track>`, `newdevice <track> Auto Filter`, `deldevice <device>`,
+   - `newtrack midi Keys`, `deltrack <track>`, `newdevice <track> [native|plugin|max] <name>` (e.g.
+     `newdevice <track> plugin Serum`, `newdevice <track> max LFO`), `deldevice <device>`,
      `newclip <track> <slot>`, `delclip <clip>`, `rename track|device|clip <id> <new name>` — structural edits
    - `quit`
 
@@ -192,6 +193,8 @@ Between companions (iroh, ALPN `ableshare/1`):
 {"type":"submit","ops":[{…,"lseq":13}]}
 {"type":"ops","ops":[{…,"lseq":13,"by":"kngm","seq":101}]}
 {"type":"roster","peers":[…]}
+{"type":"rejected","issues":[{"op":{"op":"device.insert","class":"Serum","by":"36t6","seq":14,…},"error":"…"}]}
+{"type":"rejected","from":{"peer":"kngm","name":"Alice"},"issues":[…]}   (host → the op's author)
 {"type":"bye","reason":"…"}
 ```
 
@@ -204,7 +207,7 @@ Ops:
 
 ```json
 {"op":"track.create","id":"kngm.ab12cd","kind":"midi","after":"kngm.7t95i4","name":"Bass"}
-{"op":"device.insert","id":"kngm.d4e5f6","track":"kngm.ab12cd","after":null,"name":"Lead","class":"Operator","params":[1.0,0.5]}
+{"op":"device.insert","id":"kngm.d4e5f6","track":"kngm.ab12cd","after":null,"name":"Lead","class":"Operator","source":"native","params":[1.0,0.5]}
 {"op":"clip.create","id":"kngm.c7h8j9","track":"kngm.ab12cd","place":["slot",2],"length":4.0,"name":"Riff","notes":[…]}
 {"op":"track.delete","id":"kngm.ab12cd"}
 ```
@@ -265,12 +268,21 @@ devices inside racks.
 become create/delete ops (a new or duplicated track is sent with its devices and clips; devices carry all parameter
 values, clips all their notes), and name changes become renames. Applying a peer's create or delete rebuilds the
 model at once with the peer's IDs, so Live's later notifications echo nothing. Creates say "after this ID" rather
-than an index. On Live before 12.3 (no `insert_device`) devices from peers are loaded through Live's browser: only Live's own
-devices (the top level of Audio Effects, Instruments and MIDI Effects, one section read per tick) — walking the plug-in
-and Max for Live folders crashed Live 12.1.0, so a peer's plug-in or Max for Live device is reported, not added, on
-this Live. The target track is selected for an instant (your selection is put back at once), the op waits up to ~5 s
-for the device to appear while other edits keep flowing, edits to that device wait for it, and the model claims it so
-it isn't echoed. It lands at the end of the
+than an index. A `device.insert` says where the device comes from (`source`, from Live's class name: `Mx…` is Max for
+Live, `…Plugin…` a plug-in, anything else Live's own). Live's `insert_device` (12.3+) is used only for Live's own
+devices: it refuses plug-ins, and given a Max type such as "Max Audio Effect" it would make the empty template. So
+plug-ins and Max for Live devices on any Live, and every device before 12.3, are loaded through Live's browser like a
+double-click; the device must be installed on the receiving PC. Where and by what it is searched:
+- Live's own: the top level of Audio Effects, Instruments, MIDI Effects and one level of Drums, by type, then name
+  (a renamed Simpler keeps its type)
+- plug-in: the Plug-Ins folder (up to 4 levels), by name, then type
+- Max for Live: Live's sections first (Live's own LFO, Shaper, DS Kick… are Max devices), then the Max for Live
+  folder, by name only (`Wobble.amxd` matches a device named Wobble) — never by type, which is the empty template
+The browser is read one folder per tick, each logged before it is read (reading the whole browser in one tick crashed
+Live 12.1.0), at most 400 folders; results are cached until Live restarts. These rules follow lessons in SameSet's
+Remote Script (its empty-template bug, where Live keeps its Max devices); the code here is our own. The target track is selected for an
+instant (your selection is put back at once), the op waits up to ~5 s for the device to appear while other edits keep
+flowing, edits to that device wait for it, and the model claims it so it isn't echoed. It lands at the end of the
 chain unless Live has `move_device`. Without `create_midi_clip`, an Arrangement MIDI clip is created as an empty
 Session clip in a free slot, copied into the Arrangement and removed (needs one free slot on that track).
 The startup line `probe: …` says which way this Live will do each (`devices via insert_device|browser`,
@@ -278,10 +290,16 @@ The startup line `probe: …` says which way this Live will do each (`devices vi
 learned from reading its Remote Script; the code here is our own.
 Confirmed in Live 12.1 with the test guest: a peer's track create/rename/delete, Auto Filter loaded through the browser
 without a crash, Session clip create/rename/delete, an Arrangement clip through the temporary Session clip (slot
-cleaned up), and a peer's plug-in reported instead of added; local clip create, rename, notes and delete reach the guest.
-Found while testing: when the host's Live can't apply a peer's op (a plug-in, a MIDI clip on an audio track) only the
-host sees the error — the peer is acknowledged as if it worked, so the sets can drift; and the test guest's `ids`
-lists IDs it sent, even ones that never existed.
+cleaned up), and (before 0.5.6) a peer's plug-in reported instead of added; local clip create, rename, notes and
+delete reach the guest. Confirmed in Live 12.1 with the test guest (0.5.7): a peer's Serum (VST, found in Plug-Ins),
+LFO (Live's own Max device, found in Audio Effects, not the empty template) and Auto Filter all loaded in order with
+no crash, and the selection was restored each time. Live opens a loaded plug-in's window if "Auto-Open Plug-In
+Windows" is on in its settings.
+Found while testing: when one Live couldn't apply a peer's op (a plug-in, a MIDI clip on an audio track) only that PC
+saw the error. Now (companion 0.5.5) every Live's refusals go to the op's author through the host, who sees e.g.
+`Alice's Live could not apply your device.insert 'Serum' (edit #14), so your sets now differ: …` (confirmed in Live
+with the test guest: the host's Live refusing the guest's Serum reached the guest within ms). The sets still
+differ until Phase 7 repairs drift. Still open: the test guest's `ids` lists IDs it sent, even ones that never existed.
 Known gaps: plugin *settings* only travel as the parameters Live exposes (presets come with Phase 6); group
 tracks can't be created through Live's API; audio clips wait for Phase 6; moving tracks/devices isn't synced (IDs
 keep everything correct regardless of order); contents of racks (chains) aren't synced yet.

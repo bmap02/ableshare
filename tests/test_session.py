@@ -90,6 +90,9 @@ class Peer(object):
         ops, self.watcher.outbox = self.watcher.outbox, []
         if ops:
             self.bridge.from_live(ops)
+        issues, self.applier.issues = self.applier.issues, []  # as surface.py sends them
+        if issues:
+            self.bridge.from_live_issues(issues)
 
     @property
     def volume(self):
@@ -244,6 +247,50 @@ class Syncing(SessionTest):
         self.host.song.tempo = 90
         await self.settle()
         self.assertEqual(self.guest.bridge.lost, 1)
+
+
+class Rejections(SessionTest):
+    """An edit someone's Live can't apply is reported to its author, not only on the PC where it failed."""
+
+    async def asyncSetUp(self):
+        await SessionTest.asyncSetUp(self)
+        self.guest_session, _ = await self.connect(self.guest)
+
+    @staticmethod
+    def group_track(peer):  # every Live refuses this: group tracks can't be created through Live's API
+        return {"op": "track.create", "id": peer + ".grp1", "kind": "group", "after": None, "name": "Drums", "lseq": 1}
+
+    async def test_guest_hears_when_the_hosts_live_refuses_its_edit(self):
+        self.guest_session.submit([self.group_track("gggg")])
+        await self.settle()
+        (reporter, issues), = self.guest_session.rejected
+        self.assertEqual(reporter, {"peer": "hhhh", "name": "Hosty"})
+        self.assertEqual((issues[0]["op"]["op"], issues[0]["op"]["by"]), ("track.create", "gggg"))
+        self.assertIn("group tracks", issues[0]["error"])
+        self.assertEqual(self.session.rejected, [])
+
+    async def test_host_hears_when_a_guests_live_refuses_its_edit(self):
+        self.session.submit([self.group_track("hhhh")])
+        await self.settle()
+        (reporter, issues), = self.session.rejected
+        self.assertEqual(reporter, {"peer": "gggg", "name": "Guesty"})
+        self.assertEqual(self.guest_session.rejected, [])
+
+    async def test_a_refusal_goes_only_to_the_author(self):
+        third = Peer("tttt", Live.reload(self.host.song))
+        third_session, _ = await self.connect(third, "Thirdy")
+        third_session.submit([self.group_track("tttt")])
+        await self.settle(self.host, self.guest, third)
+        self.assertEqual(sorted(r["name"] for r, _ in third_session.rejected), ["Guesty", "Hosty"])
+        self.assertEqual((self.session.rejected, self.guest_session.rejected), ([], []))
+
+    def test_summary_keeps_which_op_and_why_but_not_its_contents(self):
+        from companion.session import summarize
+        (s,) = summarize([{"op": {"op": "clip.create", "id": "a.b", "notes": [{"id": "N1"}], "name": "x" * 500,
+                                  "by": "gggg", "seq": 3}, "error": "e" * 1000}])
+        self.assertEqual(sorted(s["op"]), ["by", "id", "name", "op", "seq"])
+        self.assertEqual((len(s["op"]["name"]), len(s["error"])), (100, 300))
+        self.assertEqual((summarize("junk"), summarize([None, {"op": "x"}, {}])), ([], []))
 
 
 class HostChecks(SessionTest):

@@ -12,6 +12,14 @@ from .model import Model, r, user_driven
 from .rules import edit_keys
 
 
+def device_source(class_name):
+    """Where a device comes from, by Live's class name: Max for Live (Mx...), a plug-in (PluginDevice,
+    AuPluginDevice) or Live itself. The receiving side searches for it differently for each."""
+    if class_name.startswith("Mx"):
+        return "max"
+    return "plugin" if "Plugin" in class_name else "native"
+
+
 def op_keys(op):
     """The model keys an op touches; used to diff pending local edits before a remote op overwrites them."""
     kind = op.get("op")
@@ -200,7 +208,8 @@ class Watcher(object):
         obj = device.obj
         return {"op": "device.insert", "id": device.id, "track": track.id,
                 "after": track.devices[i - 1].id if i > 0 else None, "name": device.name,
-                "class": getattr(obj, "class_display_name", None) or obj.class_name, "params": list(device.params)}
+                "class": getattr(obj, "class_display_name", None) or obj.class_name,
+                "source": device_source(str(obj.class_name)), "params": list(device.params)}
 
     @staticmethod
     def _clip_create(clip):

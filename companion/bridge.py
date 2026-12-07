@@ -41,6 +41,13 @@ class Bridge(object):
         else:
             self.session.submit(out)
 
+    def from_live_issues(self, issues):
+        """Our Live could not apply some ops: let their authors know (our own edits never come back to us)."""
+        others = [i for i in issues if isinstance(i, dict) and isinstance(i.get("op"), dict)
+                  and i["op"].get("by") not in (None, self.peer)] if isinstance(issues, list) else []
+        if others and self.session is not None:
+            self.session.report(others)
+
     def from_session(self, stamped):
         acked, foreign = None, []
         for op in stamped:

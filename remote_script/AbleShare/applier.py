@@ -18,9 +18,15 @@ from .watcher import op_keys
 MAX_QUEUE = 10000
 MAX_NAME = 200
 LOAD_TICKS = 50          # how long (display ticks, ~5 s) to wait for a device Live loads from its browser
-# Only the top level of these browser sections is read (Live's own devices sit there). Walking the whole browser,
-# including Max for Live and plug-in folders, crashed Live 12.1.0 (internal assert in Utilities.cpp).
-BROWSER_SECTIONS = ("audio_effects", "instruments", "midi_effects")
+# Browser sections searched for a peer's device, with how many folder levels below each are read. Reading the whole
+# browser in one tick crashed Live 12.1.0 (internal assert in Utilities.cpp), so it is read one folder per tick.
+LIVE_SECTIONS = (("audio_effects", 0), ("instruments", 0), ("midi_effects", 0),
+                 ("drums", 1))  # Drums holds DS Kick etc. one level down, beside thousands of samples: no deeper
+PLUGIN_SECTIONS = (("plugins", 4),)       # Plug-Ins / VST3 / maker / plug-in
+MAX_SECTIONS = (("max_for_live", 4),)
+MAX_FOLDERS = 400        # most folders one search reads (one per tick: ~40 s)
+# shortcut: a plug-in installed as both AU and VST3 loads whichever is found first; prefer the peer's format
+# (PluginDevice vs AuPluginDevice) if Mac users join.
 START_TOLERANCE = 1e-3   # Live keeps clip start times to limited precision
 PARK = "park"            # a multi-tick op yields this while it waits: the ops behind it keep flowing
 MAX_CLIP_BEATS = 100000.0
@@ -68,7 +74,7 @@ class Applier(object):
         self.queue = deque()
         self.parked = []        # [generator, op, waiting ids] ops that take several ticks
         self.held = []          # ops that refer to an object a parked op is still creating
-        self._browser = None    # {(section, name): browser item}, built on first use
+        self._browser = None    # {(class, name): browser item or None}, filled as searches finish
         self.issues = []  # ops that could not be applied, for the companion
         self.skipped = 0  # incoming edits held off by my own unacknowledged edit to the same key
         self.missing = 0  # incoming edits whose target is gone
@@ -217,13 +223,19 @@ class Applier(object):
         after = op.get("after")
         ids = [d.id for d in track.devices]
         index = 0 if after is None else (ids.index(after) + 1 if after in ids else len(ids))
-        if not callable(getattr(track.obj, "insert_device", None)):  # Live before 12.3
-            return self._load_from_browser(track, did, cls, name, params, index)
+        source = op.get("source") if op.get("source") in ("native", "plugin", "max") else None
+        # insert_device (Live 12.3+) takes only Live's own devices. Never give it a Max for Live type such as
+        # "Max Audio Effect": that would make the empty template, not the peer's device.
+        if source == "plugin" or source == "max" or not callable(getattr(track.obj, "insert_device", None)):
+            return self._load_from_browser(track, did, cls, name, params, index, source)
         before = list(track.obj.devices)
-        track.obj.insert_device(cls, index)
+        try:
+            track.obj.insert_device(cls, index)
+        except Exception:
+            pass  # not one of Live's own devices after all (an op from an older peer): try the browser
         obj = next((d for d in track.obj.devices if not any(same(d, b) for b in before)), None)
         if obj is None:
-            raise Unsupported("Live did not create %s" % cls)
+            return self._load_from_browser(track, did, cls, name, params, index, source)
         self._finish_device(obj, name, params)
         self.watcher.rebuild_track(track.id, expect=[(obj, did, None)])
 
@@ -241,18 +253,18 @@ class Applier(object):
             except Exception:
                 pass  # a parameter Live refuses keeps its default; drift repair can catch it later
 
-    def _load_from_browser(self, track, did, cls, name, params, index):
-        """Insert a device the way a double-click in Live's browser does (works for plugins too).
+    def _load_from_browser(self, track, did, cls, name, params, index, source=None):
+        """Insert a device the way a double-click in Live's browser does: the only way to add plug-ins and Max for
+        Live devices on any Live version, and Live's own devices before 12.3.
 
         Live remembers the target track the moment load_item is called, so the user's selection is put back at once.
         The device appears a few ticks later: until then this op is parked (other ops keep flowing) and the model
         holds a claim, so whenever the new device shows up it gets the peer's ID and isn't reported as a local edit.
         """
         log = self.watcher.log  # each step is logged before it runs: if Live crashes, Log.txt shows where
-        item = yield from self._find_in_browser(cls)
+        item = yield from self._find_in_browser(cls, name, source)
         if item is None:
-            raise Unsupported("%s is not one of Live's own devices on this computer (plug-ins and Max for Live "
-                              "devices can't be added for a peer on this Live version)" % cls)
+            raise Unsupported("%s is not installed on this computer (not found in Live's browser)" % (name or cls))
         before = list(track.obj.devices)
         self.model.claims.setdefault(track.id, []).append(did)
         try:
@@ -311,27 +323,50 @@ class Applier(object):
         except Exception as e:
             log("browser: could not restore the selection: %s" % e)
 
-    def _find_in_browser(self, title):
-        """A Live device by its browser name. One section per tick, each logged first; found items are cached."""
+    def _find_in_browser(self, cls, name="", source=None):
+        """The browser item for a device, searched where that kind of device lives and by the names that identify it:
+          native   Live's sections, by type (renamed devices keep it: a Simpler is renamed after its sample), then name
+          plugin   the Plug-Ins folder, by name, then type
+          max      Live's sections (Live's own LFO, Shaper, DS Kick... are Max devices), then the Max for Live folder,
+                   by name only: the type ("Max Audio Effect") is the empty template, not the peer's device
+          None     an op from an older peer: everywhere, by type then name, never by a Max type
+        Reads one folder per tick, logging each first, so if Live ever chokes Log.txt names the folder. A best match
+        ends the search; a weaker one is kept while the rest is read. Results are cached for this Live session."""
         if self._browser is None:
             self._browser = {}
-        if title in self._browser:
-            return self._browser[title]
+        key = (source, cls, name)
+        if key in self._browser:
+            return self._browser[key]
+        if source == "native":
+            sections, titles = LIVE_SECTIONS, [cls, name]
+        elif source == "plugin":
+            sections, titles = PLUGIN_SECTIONS, [name, cls]
+        elif source == "max":
+            sections, titles = LIVE_SECTIONS + MAX_SECTIONS, [name]
+        else:
+            sections, titles = LIVE_SECTIONS + PLUGIN_SECTIONS + MAX_SECTIONS, [t for t in (cls, name) if not t.startswith("Max ")]
+        titles = [t for i, t in enumerate(titles) if t and t not in titles[:i]]
         log = self.watcher.log
-        for section in BROWSER_SECTIONS:
-            log("browser: looking in %s" % section)
-            node = getattr(self.app.browser, section, None)
-            for child in (node.children if node is not None else ()):
-                if child.name == title:
-                    if not child.is_loadable:
-                        break
-                    log("browser: found %s" % title)
-                    self._browser[title] = child
-                    yield PARK  # reading the browser and loading from it never share a tick
-                    return child
-            yield PARK  # never read two sections in one tick
-        self._browser[title] = None
-        return None
+        best, rank, folders = None, len(titles), 0
+        for section, max_depth in sections:
+            root = getattr(self.app.browser, section, None)
+            todo = deque([(root, section, 0)] if root is not None else [])
+            while todo and rank > 0 and folders < MAX_FOLDERS:
+                node, path, depth = todo.popleft()
+                folders += 1
+                log("browser: looking in %s" % path)
+                for child in node.children:
+                    if child.is_loadable:  # a loadable item's own folder holds its presets: not searched
+                        title = child.name[:-5] if child.name.endswith(".amxd") else child.name
+                        if title in titles[:rank]:
+                            best, rank = child, titles.index(title)
+                    elif child.is_folder and depth < max_depth:
+                        todo.append((child, path + "/" + child.name, depth + 1))
+                yield PARK  # never read two folders in one tick, and never load in the tick we read
+        if best is not None:
+            log("browser: found %s" % best.name)
+        self._browser[key] = best
+        return best
 
     def op_device_delete(self, op):
         device = self.model.device(op.get("id"))

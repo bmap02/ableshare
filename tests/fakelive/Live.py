@@ -223,8 +223,9 @@ class Track(_Obj):
 
     # Live 12 API
     def insert_device(self, device_name, index):
-        if device_name.startswith("VST"):
-            raise RuntimeError("only native devices can be inserted")
+        if device_name.startswith("VST") or device_name == "Serum":
+            raise RuntimeError("only native devices can be inserted")  # as Live 12.3+: no plug-ins
+        # a Max type such as "Max Audio Effect" is NOT refused here: like an empty template, it would be created
         device = new_device(device_name)
         self.devices = self.devices[:index] + [device] + self.devices[index:]
         return device
@@ -343,9 +344,15 @@ class Browser(object):
         self.loads = []
         self.instruments = BrowserItem("Instruments", [BrowserItem("Operator"), BrowserItem("Wavetable")], False)
         self.audio_effects = BrowserItem("Audio Effects", [BrowserItem("Auto Filter"), BrowserItem("Reverb"),
+                                                           BrowserItem("LFO"),  # Live's own, built with Max for Live
                                                            BrowserItem("Presets", [BrowserItem("Hidden")], False)], False)
         self.midi_effects = BrowserItem("MIDI Effects", [BrowserItem("Arpeggiator")], False)
-        self.plugins = BrowserItem("Plug-Ins", [BrowserItem("VST3", [BrowserItem("Serum")], False)], False)
+        self.drums = BrowserItem("Drums", [BrowserItem("Drum Synths", [BrowserItem("DS Kick")], False),
+                                           BrowserItem("Kick", [BrowserItem("Kick 808.wav")], False)], False)
+        self.plugins = BrowserItem("Plug-Ins", [BrowserItem("VST3", [
+            BrowserItem("Xfer Records", [BrowserItem("Serum")], False)], False)], False)
+        self.max_for_live = BrowserItem("Max for Live", [BrowserItem("Max Audio Effect"),  # the empty template
+                                                         BrowserItem("Mine", [BrowserItem("Wobble.amxd")], False)], False)
         self.never_loads = set()  # names that "fail to load" in a test
 
     def load_item(self, item):

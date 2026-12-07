@@ -7,6 +7,8 @@ Messages (one JSON object per line):
   guest -> host   {"type":"submit","ops":[{..op..,"lseq":13}]}
   host  -> all    {"type":"ops","ops":[{..op..,"lseq":13,"by":"kngm","seq":101}]}
   host  -> all    {"type":"roster","peers":[{"peer":..,"name":..}]}
+  guest -> host   {"type":"rejected","issues":[{"op":{..summary..},"error":..}]}   (its Live could not apply these)
+  host  -> author {"type":"rejected","from":{"peer":..,"name":..},"issues":[..]}
   either          {"type":"ping","t":..}  {"type":"pong","t":..}
   host  -> all    {"type":"bye","reason":..}
 """
@@ -26,8 +28,33 @@ SILENCE_SECONDS = 20.0
 MAX_OPS_PER_MESSAGE = 1000
 MAX_OP_BYTES = 4 * 1024 * 1024   # a clip.create carries every note of the clip
 RATE = 500.0               # ops per second per peer, with bursts up to RATE * 4 (duplicating tracks is bursty)
+MAX_ISSUES = 50            # per rejected message
+SUMMARY_KEYS = ("op", "id", "track", "device", "clip", "class", "name", "prop", "by", "seq")
 
 log = logging.getLogger("ableshare.session")
+
+
+def summarize(issues):
+    """Which op failed and why, without its notes or parameters; also cleans what a peer sent us."""
+    out = []
+    for issue in issues[:MAX_ISSUES] if isinstance(issues, list) else []:
+        op = issue.get("op") if isinstance(issue, dict) else None
+        if isinstance(op, dict):
+            out.append({"op": {k: (v[:100] if isinstance(v, str) else v) for k, v in op.items()
+                               if k in SUMMARY_KEYS and isinstance(v, (str, int, float, bool))},
+                        "error": str(issue.get("error", ""))[:300]})
+    return out
+
+
+def show_rejected(reporter, issues):
+    """Tell the user that someone's Live refused one of their edits."""
+    name = (reporter.get("name") or reporter.get("peer")) if isinstance(reporter, dict) else None
+    name = str(name or "someone")[:40]
+    for issue in issues:
+        op = issue["op"]
+        label = op.get("class") or op.get("name") or op.get("id") or op.get("track") or op.get("device") or op.get("clip")
+        log.warning("%s's Live could not apply your %s%s (edit #%s), so your sets now differ: %s", name, op.get("op"),
+                    " %r" % label if label else "", op.get("seq"), issue["error"])
 
 
 def clean_ops(ops):
@@ -79,6 +106,7 @@ class Host(object):
         self.peer, self.name, self.approve, self.deliver = peer, name, approve, deliver
         self.seq = 0
         self.members = {}
+        self.rejected = []  # rejections of the host's own edits: (reporter, issues)
 
     def roster(self):
         return [{"peer": self.peer, "name": self.name, "host": True}] + \
@@ -87,6 +115,23 @@ class Host(object):
     def submit(self, ops):
         """The host's own Live edits go through the same sequencer."""
         self._relay(self._stamp(ops, self.peer))
+
+    def report(self, issues):
+        """The host's Live could not apply these ops: tell each op's author."""
+        self._route(summarize(issues), {"peer": self.peer, "name": self.name})
+
+    def _route(self, issues, reporter):
+        by_author = {}
+        for issue in issues:
+            by_author.setdefault(issue["op"].get("by"), []).append(issue)
+        for author, items in by_author.items():
+            if author == reporter["peer"]:
+                continue  # a peer's own edits are applied by its own Live, never sent back to it
+            if author == self.peer:
+                self.rejected.append((reporter, items))
+                show_rejected(reporter, items)
+            elif author in self.members:
+                self.members[author].chan.send({"type": "rejected", "from": reporter, "issues": items})
 
     def _stamp(self, ops, by):
         stamped = []
@@ -123,6 +168,10 @@ class Host(object):
                 kind = msg.get("type")
                 if kind == "submit":
                     self._submit(member, msg.get("ops"))
+                elif kind == "rejected":
+                    issues = summarize(msg.get("issues"))
+                    if member.limit.take(len(issues)):
+                        self._route(issues, {"peer": member.peer, "name": member.name})
                 elif kind == "ping":
                     chan.send({"type": "pong", "t": msg.get("t")})
         except asyncio.TimeoutError:
@@ -201,6 +250,7 @@ class Guest(object):
         self.roster = []
         self.ended = None   # reason the session ended
         self.rtt = None
+        self.rejected = []  # rejections of our edits: (reporter, issues)
 
     async def join(self, timeout=APPROVE_SECONDS + JOIN_SECONDS):
         """Ask to join; returns None when welcomed, else the reason we weren't."""
@@ -221,6 +271,12 @@ class Guest(object):
     def submit(self, ops):
         return self.chan.send({"type": "submit", "ops": ops})
 
+    def report(self, issues):
+        """Our Live could not apply these ops: the host passes each on to its author."""
+        issues = summarize(issues)
+        if issues:
+            self.chan.send({"type": "rejected", "issues": issues})
+
     async def run(self):
         """Receive from the host until the session ends; returns the reason."""
         pinger = asyncio.ensure_future(self._ping_loop())
@@ -234,6 +290,12 @@ class Guest(object):
                 kind = msg.get("type")
                 if kind == "ops" and isinstance(msg.get("ops"), list):
                     self.deliver(msg["ops"])
+                elif kind == "rejected":
+                    issues = summarize(msg.get("issues"))
+                    if issues:
+                        reporter = msg.get("from") if isinstance(msg.get("from"), dict) else {}
+                        self.rejected.append((reporter, issues))
+                        show_rejected(reporter, issues)
                 elif kind == "roster":
                     self.roster = msg.get("peers") or []
                     log.info("in session: %s", ", ".join("%s (%s)" % (p.get("name"), p.get("peer")) for p in self.roster))

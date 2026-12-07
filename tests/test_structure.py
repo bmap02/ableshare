@@ -49,10 +49,16 @@ class LocalStructure(SyncTest):
         self.track.insert_device("Auto Filter", 0)
         [op] = self.tick()
         self.assertEqual((op["op"], op["class"], op["after"], op["track"]), ("device.insert", "Auto Filter", None, self.tid(0)))
-        self.assertEqual(op["params"], [1.0, 0.5, 0.0])
+        self.assertEqual((op["params"], op["source"]), ([1.0, 0.5, 0.0], "native"))
         synth_id = self.did(0, 1)
         self.track.delete_device(1)
         self.assertEqual(self.tick(), [{"op": "device.delete", "id": synth_id}])
+
+    def test_device_source_comes_from_lives_class_name(self):
+        from AbleShare.watcher import device_source
+        self.assertEqual([device_source(c) for c in ("PluginDevice", "AuPluginDevice", "MxDeviceAudioEffect",
+                                                     "MxDeviceInstrument", "AutoFilter", "OriginalSimpler")],
+                         ["plugin", "plugin", "max", "max", "native", "native"])
 
     def test_arrangement_clip_with_notes(self):
         clip = self.track.create_midi_clip(8.0, 4.0)
@@ -118,13 +124,31 @@ class RemoteStructure(SyncTest):
     def test_unsupported_and_bad_creates_are_reported(self):
         self.tick([
             {"op": "track.create", "id": "peer.g1", "kind": "group", "after": None, "name": "Drums"},
-            {"op": "device.insert", "id": "peer.d1", "track": self.tid(0), "after": None, "name": "Serum",
-             "class": "VST3: Serum", "params": []},
             {"op": "track.create", "id": self.tid(1), "kind": "midi", "after": None, "name": "dup"},  # ID exists
             {"op": "clip.create", "id": "peer.c1", "track": self.tid(0), "place": ["nowhere"], "length": 4, "notes": []},
         ])
-        self.assertEqual(len(self.applier.issues), 4)
+        self.assertEqual(len(self.applier.issues), 3)
         self.assertEqual(len(self.song.tracks), 2)
+
+    def test_plugins_fall_back_to_the_browser(self):  # Live 12.3+'s insert_device takes only Live's own devices
+        self.applier.app = app = Live._App()
+        app.document = self.song
+        self.tick([{"op": "device.insert", "id": "peer.d1", "track": self.tid(0), "after": None, "name": "Serum",
+                    "class": "Serum", "params": []}])
+        for _ in range(12):
+            self.tick()
+        self.assertEqual((app.browser.loads[0][0], self.applier.issues), ("Serum", []))
+        self.assertEqual(self.did(0, 0), "peer.d1")  # first in the chain, as asked (this Live has move_device)
+
+    def test_max_devices_never_go_to_insert_device(self):  # it would make the empty "Max Audio Effect" template
+        self.applier.app = app = Live._App()
+        app.document = self.song
+        self.tick([{"op": "device.insert", "id": "peer.d1", "track": self.tid(0), "after": None, "name": "LFO",
+                    "class": "Max Audio Effect", "source": "max", "params": []}])
+        for _ in range(12):
+            self.tick()
+        self.assertEqual([l[0] for l in app.browser.loads], ["LFO"])
+        self.assertNotIn("Max Audio Effect", [d.name for d in self.track.devices])
 
     def test_missing_live_api_is_reported_not_crashed(self):
         self.track.create_midi_clip = self.track.duplicate_clip_to_arrangement = None  # a very old Live
@@ -190,19 +214,63 @@ class OldLive(SyncTest):
             self.tick()
         self.assertEqual(self.did(0, 0), "peer.d1")
 
-    def test_plugins_are_reported_not_searched_for(self):
-        self.tick([self.insert(**{"class": "Serum", "name": "Serum"})])
-        for _ in range(4):
+    def load(self, **extra):
+        self.tick([self.insert(**extra)])
+        for _ in range(12):
             self.tick()
-        self.assertIn("plug-ins and Max for Live", self.applier.issues[0]["error"])
-        self.assertEqual(self.app.browser.loads, [])
 
-    def test_only_the_top_of_each_section_is_read(self):
-        self.tick([self.insert(**{"class": "Hidden"})])  # exists only inside a subfolder
+    def test_plugins_load_from_their_folder_one_folder_per_tick(self):
+        self.tick([self.insert(**{"class": "Serum", "name": "Serum"})])
+        ticks = 1
+        while not self.app.browser.loads and ticks < 20:
+            self.tick()
+            ticks += 1
+        looked = [l.split("looking in ")[1] for l in self.logs if "looking in" in l]
+        self.assertEqual(looked, ["audio_effects", "instruments", "midi_effects", "drums", "drums/Drum Synths",
+                                  "drums/Kick", "plugins", "plugins/VST3", "plugins/VST3/Xfer Records"])  # no "source"
+        self.assertEqual(ticks, len(looked) + 1)  # one folder per tick, then the load on a tick of its own
         for _ in range(4):
             self.tick()
+        self.assertEqual((self.track.devices[1].name, self.did(0, 1), self.applier.issues), ("Serum", "peer.d1", []))
+
+    def max_device(self, name, **extra):
+        return dict({"class": "Max Audio Effect", "name": name, "source": "max"}, **extra)
+
+    def test_max_for_live_devices_are_found_by_name_never_as_the_empty_template(self):
+        self.load(**self.max_device("Wobble"))
+        self.assertEqual([l[0] for l in self.app.browser.loads], ["Wobble.amxd"])
+        self.assertEqual((self.track.devices[1].name, self.applier.issues), ("Wobble", []))
+
+    def test_a_missing_max_device_is_reported_not_replaced_by_the_template(self):
+        self.load(**self.max_device("Nope"))
+        self.assertEqual(self.app.browser.loads, [])
+        self.assertIn("Nope is not installed", self.applier.issues[0]["error"])
+
+    def test_lives_own_max_devices_come_from_lives_sections(self):
+        self.load(**self.max_device("LFO"))
+        self.load(id="peer.d2", **self.max_device("DS Kick", **{"class": "Max Instrument"}))
+        self.assertEqual([l[0] for l in self.app.browser.loads], ["LFO", "DS Kick"])
+        self.assertFalse(any("Kick 808" in l or "drums/Kick/" in l for l in self.logs))  # samples aren't searched
+
+    def test_an_older_peers_op_never_matches_a_max_type(self):
+        self.load(**{"class": "Max Audio Effect", "name": "Wobble"})  # no "source"
+        self.assertEqual([l[0] for l in self.app.browser.loads], ["Wobble.amxd"])
+
+    def test_plugins_search_only_the_plug_in_folders(self):
+        self.load(**{"class": "Serum", "name": "Serum", "source": "plugin"})
+        looked = [l.split("looking in ")[1] for l in self.logs if "looking in" in l]
+        self.assertEqual(looked, ["plugins", "plugins/VST3", "plugins/VST3/Xfer Records"])
+
+    def test_presets_inside_live_device_folders_are_not_searched(self):
+        self.load(**{"class": "Hidden", "name": ""})  # exists only inside a subfolder of Audio Effects
         self.assertEqual(len(self.applier.issues), 1)
-        self.assertEqual(sum("looking in" in l for l in self.logs), 3)  # one line per section, one section per tick
+        self.assertFalse(any("audio_effects/" in l for l in self.logs))
+
+    def test_a_search_is_done_once(self):
+        self.load(**{"class": "Serum", "name": "Serum"})
+        self.load(id="peer.d2", **{"class": "Serum", "name": "Serum"})
+        self.assertEqual(sum("looking in plugins/VST3/Xfer Records" in l for l in self.logs), 1)
+        self.assertEqual(len(self.app.browser.loads), 2)
 
     def test_missing_or_failed_loads_are_reported(self):
         self.app.browser.never_loads.add("Reverb")
@@ -210,7 +278,7 @@ class OldLive(SyncTest):
         for _ in range(60):
             self.tick()
         errors = [i["error"] for i in self.applier.issues]
-        self.assertTrue(any("is not one of Live's own devices" in e for e in errors))
+        self.assertTrue(any("is not installed on this computer" in e for e in errors))
         self.assertTrue(any("did not load" in e for e in errors))
         self.assertEqual(self.applier.parked, [])
 

@@ -27,7 +27,10 @@ HELP = """commands:
   mute <track> on|off          track mute            param <device> <index> <value>
   sweep <track> [seconds]      move a track's volume smoothly (default 3 s, 10 edits per second)
   newtrack midi|audio [name]   add a track (at the end)        deltrack <track>
-  newdevice <track> <Name>     add a Live device by its browser name, e.g. newdevice <track> Auto Filter
+  newdevice <track> [native|plugin|max] <Name>
+                               add a device by its browser name, as a friend's Live would send it, e.g.
+                               newdevice <track> native Auto Filter   newdevice <track> plugin Serum
+                               newdevice <track> max LFO
   deldevice <device>           newclip <track> <slot> [beats]  delclip <clip>
   rename track|device|clip <id> <new name>
   raw <json op>                send any op, e.g. raw {"op":"song.set","prop":"tempo","value":128}
@@ -118,9 +121,13 @@ def parse(line, new_id=lambda: "test.%s" % secrets.token_hex(3), last_track=None
     if cmd in ("deltrack", "deldevice", "delclip") and len(args) == 1:
         return [{"op": {"deltrack": "track", "deldevice": "device", "delclip": "clip"}[cmd] + ".delete", "id": args[0]}]
     if cmd == "newdevice" and len(args) >= 2:
-        name = " ".join(args[1:])
-        return [{"op": "device.insert", "id": new_id(), "track": args[0], "after": None, "name": name, "class": name,
-                 "params": []}]
+        source = args[1] if args[1] in ("native", "plugin", "max") and len(args) >= 3 else None
+        name = " ".join(args[2:] if source else args[1:])
+        op = {"op": "device.insert", "id": new_id(), "track": args[0], "after": None, "name": name,
+              "class": "Max Audio Effect" if source == "max" else name, "params": []}  # what a real Max device sends
+        if source:
+            op["source"] = source
+        return [op]
     if cmd == "newclip" and len(args) in (2, 3):
         try:
             slot = int(args[1])
