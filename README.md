@@ -107,9 +107,12 @@ computer with Python (Ableton not needed) to test a real connection across netwo
      `newclip <track> <slot>`, `delclip <clip>`, `rename track|device|clip <id> <new name>` — structural edits
    - `order <track> <device> <device> …` — put a track's devices in this order (move a device in Live first: the
      test guest prints the IDs)
+   - `share <path to a file>` — offer a file to the session (the host fetches it at once and logs `received …`);
+     `get <hash>` — fetch a file through the host (with two test guests: one shares, the other gets)
    - `quit`
 
-It uses its own temporary identity each run, so it can join from the same PC as the host.
+It uses its own temporary identity and its own temporary folder for files each run, so it can join from the same PC
+as the host.
 
 ### Solo (testing one PC)
 ```powershell
@@ -137,6 +140,10 @@ iroh relay. Command-line `--name` and `--relay` override it.
 
 Files in `%APPDATA%\AbleShare`: `peer_id` (this install's short ID), `node_key` (its iroh identity — keep private),
 `session.json` (Live link port and token, while the companion runs), `invite.txt`, `companion.log`.
+
+Files received from others (samples) go in `Documents\AbleShare\Samples\<first 16 characters of the file's
+SHA-256>\<original name>`, so Live shows the original sample name; `index.json` there remembers what is where. A file
+you share yourself is not copied. Use Live's **File → Collect All and Save** to copy them into your project.
 
 ### Checking the Remote Script
 Live's log shows what the script is doing:
@@ -197,6 +204,15 @@ Between companions (iroh, ALPN `ableshare/1`):
 {"type":"roster","peers":[…]}
 {"type":"rejected","issues":[{"op":{"op":"device.insert","class":"Serum","by":"36t6","seq":14,…},"error":"…"}]}
 {"type":"rejected","from":{"peer":"kngm","name":"Alice"},"issues":[…]}   (host → the op's author)
+{"type":"have","files":[{"hash":"<sha-256>","name":"Kick 808.wav","size":123456}]}   (guest → host; the host fetches each)
+{"type":"get","hash":"<sha-256>"}   (either way) → the file on a one-way stream of its own, or {"type":"nofile","hash":…}
+```
+A file travels on its own one-way QUIC stream: one JSON header line `{"hash","name","size"}`, then the bytes, in
+256 KB pieces so sync messages keep flowing. The receiver writes to a `.part` file and keeps it only if the size and
+SHA-256 match (and leaves 300 MB of disk free); names are reduced to a plain file name. A guest's file reaches other
+guests through the host, which keeps a copy (its own Live needs it). If someone asks before anyone has shared a file,
+the host sends it as soon as someone does.
+```json
 {"type":"bye","reason":"…"}
 ```
 
@@ -235,7 +251,7 @@ Ops:
 | 3 | Stable IDs surviving reordering, save and reload; peer-prefixed IDs | ✅ built, tested in Live |
 | 4 | Two PCs syncing: host sequencer, conflict rules, iroh, join approval | ✅ built, tested in Live with the test guest; cross-network test pending |
 | 5 | Structural ops: create/delete/rename tracks, devices and clips | ✅ built, tested in Live with the test guest |
-| 6 | Joining mid-session: host sends the `.als` and samples over iroh | ⏳ |
+| 6 | Samples and files: file transfer (done), audio clips, joining with the set and samples, plug-in presets | 🔶 file transfer built and tested (offline, real iroh, and with two test guests: a 2.5 MB sample went friend → host → friend, 0.8 s per leg on one PC) |
 | 7 | Drift repair: per-track hashes, host resends a track on mismatch | ⏳ |
 | 8 | Per-user undo with inverse ops | ⏳ |
 | 9 | UI (host/join, approve, roster, direct/relay + ping, chat) and one-click installer | ⏳ |

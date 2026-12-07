@@ -16,6 +16,7 @@ import threading
 
 from . import config, net
 from .bridge import Bridge
+from .files import Files
 from .live_link import LiveLink, app_dir
 from .session import Guest, Host
 
@@ -109,7 +110,7 @@ async def host(settings, peer, console, bridge):
                 await asyncio.wait_for(endpoint.online(), 15)
             except asyncio.TimeoutError:
                 log.warning("no relay reachable yet: guests on other networks may not get through")
-        session = Host(peer, settings["name"], console.approve, bridge.from_session)
+        session = Host(peer, settings["name"], console.approve, bridge.from_session, Files())
         bridge.session = session
         invite = net.ticket(endpoint)
         with open(os.path.join(app_dir(), "invite.txt"), "w", encoding="utf-8") as f:
@@ -138,7 +139,7 @@ async def join(settings, peer, ticket, bridge):
     try:
         log.info("connecting to the host...")
         chan = await net.dial(endpoint, ticket)
-        guest = Guest(peer, settings["name"], chan, bridge.from_session)
+        guest = Guest(peer, settings["name"], chan, bridge.from_session, Files())
         log.info("connected (%s); waiting for the host to approve you...", chan.route())
         refused = await guest.join()
         if refused:

@@ -43,6 +43,8 @@ class Commands(unittest.TestCase):
         [op] = parse("newdevice h.t0 plugin Pro-Q 3", lambda: "t.4")
         self.assertEqual((op["name"], op["source"]), ("Pro-Q 3", "plugin"))
         self.assertEqual(parse("newdevice h.t0 max", lambda: "t.5")[0]["name"], "max")  # a device called "max"
+        self.assertEqual(parse('share "C:\\My Samples\\Kick 808.wav"'), ("share", "C:\\My Samples\\Kick 808.wav"))
+        self.assertEqual(parse("get ABCDEF"), ("get", "abcdef"))
         self.assertEqual(parse("deltrack h.t0"), [{"op": "track.delete", "id": "h.t0"}])
         self.assertEqual(parse("newclip h.t0 2")[0]["place"], ["slot", 2])
         self.assertEqual(parse("rename clip h.c1 Big Drop"),

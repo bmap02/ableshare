@@ -9,6 +9,9 @@ Messages (one JSON object per line):
   host  -> all    {"type":"roster","peers":[{"peer":..,"name":..}]}
   guest -> host   {"type":"rejected","issues":[{"op":{..summary..},"error":..}]}   (its Live could not apply these)
   host  -> author {"type":"rejected","from":{"peer":..,"name":..},"issues":[..]}
+  guest -> host   {"type":"have","files":[{"hash":..,"name":..,"size":..}]}   (the host fetches each at once)
+  either          {"type":"get","hash":..}   answered by the file on a stream of its own, or {"type":"nofile","hash":..}
+                  (the host fetches a file it lacks from a guest who has it, then passes it on)
   either          {"type":"ping","t":..}  {"type":"pong","t":..}
   host  -> all    {"type":"bye","reason":..}
 """
@@ -16,9 +19,11 @@ Messages (one JSON object per line):
 import asyncio
 import json
 import logging
+import os
 import time
 
 from .config import rules
+from .files import HASH_RE
 
 PROTO = 1
 JOIN_SECONDS = 10.0        # a joiner must say who it is this quickly
@@ -29,6 +34,8 @@ MAX_OPS_PER_MESSAGE = 1000
 MAX_OP_BYTES = 4 * 1024 * 1024   # a clip.create carries every note of the clip
 RATE = 500.0               # ops per second per peer, with bursts up to RATE * 4 (duplicating tracks is bursty)
 MAX_ISSUES = 50            # per rejected message
+MAX_HAVE = 1000            # files announced in one message
+FETCH_SECONDS = 600.0      # how long to wait for a file (a big sample over a relay can take minutes)
 SUMMARY_KEYS = ("op", "id", "track", "device", "clip", "class", "name", "prop", "by", "seq")
 
 log = logging.getLogger("ableshare.session")
@@ -43,6 +50,52 @@ def summarize(issues):
             out.append({"op": {k: (v[:100] if isinstance(v, str) else v) for k, v in op.items()
                                if k in SUMMARY_KEYS and isinstance(v, (str, int, float, bool))},
                         "error": str(issue.get("error", ""))[:300]})
+    return out
+
+
+def mb(size):
+    return "%.1f MB" % (size / 1048576.0)
+
+
+async def send_file(chan, files, digest):
+    """Send a file we have to one peer, on its own stream."""
+    path = files.path(digest)
+    size = os.path.getsize(path)
+    started = time.monotonic()
+    try:
+        await chan.send_file({"hash": digest, "name": os.path.basename(path), "size": size}, path)
+        log.info("sent %s (%s) to %s in %.1f s", os.path.basename(path), mb(size), chan.remote, time.monotonic() - started)
+    except Exception as e:
+        log.warning("could not send %s to %s: %s", os.path.basename(path), chan.remote, e)
+
+
+async def receive_files(chan, files, who):
+    """Store every file this peer sends us, until it goes away."""
+    while True:
+        item = await chan.next_file()
+        if item is None:
+            return
+        header, chunks = item
+        started = time.monotonic()
+        try:
+            if files is None:
+                raise ValueError("this companion doesn't take files")
+            path = await files.receive(header, chunks)
+            log.info("received %s from %s (%s in %.1f s)", os.path.basename(path), who,
+                     mb(os.path.getsize(path)), time.monotonic() - started)
+        except Exception as e:
+            log.warning("could not receive a file from %s: %s", who, e)
+            async for _ in chunks:  # read the rest so the stream ends cleanly
+                pass
+
+
+def file_hashes(entries):
+    """The valid hashes in a peer's list of files."""
+    out = []
+    for entry in entries[:MAX_HAVE] if isinstance(entries, list) else []:
+        digest = entry.get("hash") if isinstance(entry, dict) else None
+        if isinstance(digest, str) and HASH_RE.match(digest):
+            out.append(digest)
     return out
 
 
@@ -102,11 +155,14 @@ class Member(object):
 class Host(object):
     """approve(info) -> awaitable bool; deliver(stamped ops) hands every stamped op to the local Live bridge."""
 
-    def __init__(self, peer, name, approve, deliver):
-        self.peer, self.name, self.approve, self.deliver = peer, name, approve, deliver
+    def __init__(self, peer, name, approve, deliver, files=None):
+        self.peer, self.name, self.approve, self.deliver, self.files = peer, name, approve, deliver, files
         self.seq = 0
         self.members = {}
         self.rejected = []  # rejections of the host's own edits: (reporter, issues)
+        self.owners = {}    # file hash -> peers who said they have it
+        self.asked = set()  # hashes we have asked a guest for and are waiting on
+        self.wanted = {}    # file hash -> peers who asked before anyone had it: sent as soon as it arrives
 
     def roster(self):
         return [{"peer": self.peer, "name": self.name, "host": True}] + \
@@ -115,6 +171,55 @@ class Host(object):
     def submit(self, ops):
         """The host's own Live edits go through the same sequencer."""
         self._relay(self._stamp(ops, self.peer))
+
+    async def share(self, path):
+        """Make a file on the host's PC available to guests; returns its {hash, name, size}."""
+        info = await self.files.add(path)
+        self.owners.setdefault(info["hash"], set()).add(self.peer)
+        return info
+
+    async def fetch(self, digest, timeout=FETCH_SECONDS):
+        """A local path for this file, getting it from a guest who has it if needed; None if nobody can send it."""
+        if self.files is None:
+            return None
+        if self.files.path(digest):
+            return self.files.path(digest)
+        owner = next((self.members[p] for p in self.owners.get(digest, ()) if p in self.members), None)
+        if owner is None:
+            return None
+        future = self.files.wait(digest)
+        if digest not in self.asked:
+            self.asked.add(digest)
+            owner.chan.send({"type": "get", "hash": digest})
+        try:
+            return await asyncio.wait_for(asyncio.shield(future), timeout)
+        except asyncio.TimeoutError:
+            log.warning("gave up waiting for file %s from %s", digest[:16], owner.name)
+            return None
+        finally:
+            self.asked.discard(digest)
+
+    def _have(self, member, entries):
+        for digest in file_hashes(entries):
+            self.owners.setdefault(digest, set()).add(member.peer)
+            if self.files is not None:
+                asyncio.ensure_future(self._fetch_for_waiting(digest))
+
+    async def _fetch_for_waiting(self, digest):
+        """Get a newly announced file (the host's own Live will need it), then send it to anyone who asked early."""
+        if await self.fetch(digest) is None:
+            return
+        for peer in self.wanted.pop(digest, set()):
+            if peer in self.members:
+                await send_file(self.members[peer].chan, self.files, digest)
+
+    async def _serve_get(self, member, digest):
+        path = await self.fetch(digest)
+        if path is None:
+            self.wanted.setdefault(digest, set()).add(member.peer)  # sent when someone announces it
+            member.chan.send({"type": "nofile", "hash": digest})
+        else:
+            await send_file(member.chan, self.files, digest)
 
     def report(self, issues):
         """The host's Live could not apply these ops: tell each op's author."""
@@ -155,11 +260,12 @@ class Host(object):
 
     async def serve(self, chan):
         """Handle one guest connection from join to goodbye."""
-        member = None
+        member, receiver = None, None
         try:
             member = await self._admit(chan)
             if member is None:
                 return
+            receiver = asyncio.ensure_future(receive_files(chan, self.files, member.name))
             while True:
                 msg = await asyncio.wait_for(chan.recv(), SILENCE_SECONDS)
                 if msg is None:
@@ -172,6 +278,13 @@ class Host(object):
                     issues = summarize(msg.get("issues"))
                     if member.limit.take(len(issues)):
                         self._route(issues, {"peer": member.peer, "name": member.name})
+                elif kind == "have":
+                    self._have(member, msg.get("files"))
+                elif kind == "get" and isinstance(msg.get("hash"), str) and HASH_RE.match(msg["hash"]):
+                    if member.limit.take(1):
+                        asyncio.ensure_future(self._serve_get(member, msg["hash"]))
+                elif kind == "nofile":
+                    self.owners.get(msg.get("hash"), set()).discard(member.peer)
                 elif kind == "ping":
                     chan.send({"type": "pong", "t": msg.get("t")})
         except asyncio.TimeoutError:
@@ -179,6 +292,8 @@ class Host(object):
         except Exception as e:
             log.warning("connection from %s failed: %s", chan.remote, e)
         finally:
+            if receiver is not None:
+                receiver.cancel()
             await chan.finish("bye")  # a refusal must reach the joiner before we hang up
             if member is not None and self.members.get(member.peer) is member:
                 del self.members[member.peer]
@@ -245,8 +360,8 @@ def rules_peer_ok(peer):
 class Guest(object):
     """deliver(stamped ops) hands every op from the host to the local Live bridge."""
 
-    def __init__(self, peer, name, chan, deliver):
-        self.peer, self.name, self.chan, self.deliver = peer, name, chan, deliver
+    def __init__(self, peer, name, chan, deliver, files=None):
+        self.peer, self.name, self.chan, self.deliver, self.files = peer, name, chan, deliver, files
         self.roster = []
         self.ended = None   # reason the session ended
         self.rtt = None
@@ -277,9 +392,27 @@ class Guest(object):
         if issues:
             self.chan.send({"type": "rejected", "issues": issues})
 
+    async def share(self, path):
+        """Offer a file on this PC to the session (the host fetches it at once); returns its {hash, name, size}."""
+        info = await self.files.add(path)
+        self.chan.send({"type": "have", "files": [info]})
+        return info
+
+    async def get(self, digest, timeout=FETCH_SECONDS):
+        """A local path for this file, asking the host for it if needed; None if it doesn't come."""
+        if self.files.path(digest):
+            return self.files.path(digest)
+        future = self.files.wait(digest)
+        self.chan.send({"type": "get", "hash": digest})
+        try:
+            return await asyncio.wait_for(asyncio.shield(future), timeout)
+        except asyncio.TimeoutError:
+            return None
+
     async def run(self):
         """Receive from the host until the session ends; returns the reason."""
         pinger = asyncio.ensure_future(self._ping_loop())
+        receiver = asyncio.ensure_future(receive_files(self.chan, self.files, "the host"))
         route = None
         try:
             while True:
@@ -296,6 +429,13 @@ class Guest(object):
                         reporter = msg.get("from") if isinstance(msg.get("from"), dict) else {}
                         self.rejected.append((reporter, issues))
                         show_rejected(reporter, issues)
+                elif kind == "get" and isinstance(msg.get("hash"), str) and HASH_RE.match(msg["hash"]):
+                    if self.files is not None and self.files.path(msg["hash"]):
+                        asyncio.ensure_future(send_file(self.chan, self.files, msg["hash"]))
+                    else:
+                        self.chan.send({"type": "nofile", "hash": msg["hash"]})
+                elif kind == "nofile":
+                    log.info("nobody has shared file %s yet: it comes when someone does", str(msg.get("hash"))[:16])
                 elif kind == "roster":
                     self.roster = msg.get("peers") or []
                     log.info("in session: %s", ", ".join("%s (%s)" % (p.get("name"), p.get("peer")) for p in self.roster))
@@ -314,6 +454,7 @@ class Guest(object):
             self.ended = "the host stopped answering"
         finally:
             pinger.cancel()
+            receiver.cancel()
             self.chan.close("bye")
         return self.ended
 

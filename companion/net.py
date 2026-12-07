@@ -13,6 +13,7 @@ import iroh
 ALPN = b"ableshare/1"
 MAX_LINE = 16 << 20  # one message; a duplicated track with big clips can be several MB
 MAX_QUEUED = 10000  # messages waiting to go out to one peer; beyond this the peer is too slow and is dropped
+FILE_CHUNK = 256 << 10  # files travel on their own one-way streams, in pieces of this size
 
 log = logging.getLogger("ableshare.net")
 
@@ -115,6 +116,14 @@ class Channel(object):
     async def recv(self):
         raise NotImplementedError
 
+    async def send_file(self, header, path):
+        """Send one file on a stream of its own (messages keep flowing meanwhile)."""
+        raise NotImplementedError
+
+    async def next_file(self):
+        """Wait for the next file the peer sends: (header, async iterator of byte chunks), or None when it's gone."""
+        raise NotImplementedError
+
     async def _write(self, data):
         raise NotImplementedError
 
@@ -176,6 +185,42 @@ class IrohChannel(Channel):
             self.close("bad message")
             return None
         return msg
+
+    async def send_file(self, header, path):
+        stream = await self.conn.open_uni()
+        await stream.write_all(encode(header))
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(FILE_CHUNK), b""):
+                await stream.write_all(chunk)
+                await asyncio.sleep(0)  # let sync messages and the Live link run between pieces
+        await stream.finish()
+
+    async def next_file(self):
+        try:
+            stream = await self.conn.accept_uni()
+        except Exception:
+            return None  # the connection is closed
+        buf = b""
+        while b"\n" not in buf:
+            chunk = await stream.read(65536)
+            if not chunk or len(buf) > 65536:
+                return None
+            buf += chunk
+        line, rest = buf.split(b"\n", 1)
+        try:
+            header = json.loads(line)
+        except ValueError:
+            header = None
+
+        async def chunks():
+            if rest:
+                yield rest
+            while True:
+                chunk = await stream.read(FILE_CHUNK)
+                if not chunk:
+                    return
+                yield chunk
+        return header, chunks()
 
     def _close(self, reason):
         try:

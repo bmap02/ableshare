@@ -28,8 +28,10 @@ class Pipe(net.Channel):
 
     def __init__(self, name):
         self.inbox = asyncio.Queue()
+        self.file_inbox = asyncio.Queue()
         self.other = None
         self.remote = name
+        self.tamper = None  # a test can change bytes on their way out
         net.Channel.__init__(self)
 
     async def _write(self, data):
@@ -41,10 +43,30 @@ class Pipe(net.Channel):
             return None
         return await self.inbox.get()
 
+    async def send_file(self, header, path):
+        with open(path, "rb") as f:
+            data = f.read()
+        if self.tamper:
+            data = self.tamper(data)
+        if self.other is not None and not self.other.closed:
+            self.other.file_inbox.put_nowait((json.loads(json.dumps(header)), data))
+
+    async def next_file(self):
+        item = await self.file_inbox.get()
+        if item is None:
+            return None
+        header, data = item
+
+        async def chunks():
+            for i in range(0, len(data), 4096):
+                yield data[i:i + 4096]
+        return header, chunks()
+
     def _close(self, reason):
-        self.inbox.put_nowait(None)
-        if self.other is not None:
-            self.other.inbox.put_nowait(None)
+        for pipe in (self, self.other):
+            if pipe is not None:
+                pipe.inbox.put_nowait(None)
+                pipe.file_inbox.put_nowait(None)
 
     def route(self):
         return "direct"

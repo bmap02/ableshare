@@ -11,13 +11,17 @@ import asyncio
 import json
 import logging
 import math
+import os
 import secrets
+import shutil
 import sys
+import tempfile
 import threading
 import time
 
 from . import net
 from .config import ALPHABET, load_config
+from .files import Files
 from .session import Guest
 
 HELP = """commands:
@@ -34,6 +38,8 @@ HELP = """commands:
   deldevice <device>           newclip <track> <slot> [beats]  delclip <clip>
   rename track|device|clip <id> <new name>
   order <track> <device> <device> ...   put a track's devices in this order (move one in Live first to see IDs)
+  share <path to a file>       offer a file (e.g. a .wav) to the session: the host fetches it at once
+  get <hash>                   fetch a file through the host (use the hash another test guest's share printed)
   raw <json op>                send any op, e.g. raw {"op":"song.set","prop":"tempo","value":128}
   fight on|off                 answer every edit you make in Live with a different value for the same thing
   mirror on|off                send every edit you make back under the test guest's name (shows round trip)
@@ -140,6 +146,10 @@ def parse(line, new_id=lambda: "test.%s" % secrets.token_hex(3), last_track=None
             raise ValueError("slot must be a whole number (0 = first scene)")
         return [{"op": "clip.create", "id": new_id(), "track": args[0], "place": ["slot", slot],
                  "length": num(args[2]) if len(args) == 3 else 4.0, "name": "Test clip", "notes": []}]
+    if cmd == "share" and args:
+        return ("share", line.split(None, 1)[1].strip().strip('"'))
+    if cmd == "get" and len(args) == 1:
+        return ("get", args[0].lower())
     if cmd == "order" and len(args) >= 2:
         return [{"op": "device.move", "track": args[0], "order": args[1:]}]
     if cmd == "rename" and len(args) >= 3 and args[0] in ("track", "device", "clip"):
@@ -272,7 +282,31 @@ class TestGuest(object):
             self.out("   %s %s" % (cmd, "on" if result[1] else "off"))
         elif cmd == "sweep":
             asyncio.ensure_future(self.sweep(result[1], result[2]))
+        elif cmd == "share":
+            asyncio.ensure_future(self.share(result[1]))
+        elif cmd == "get":
+            asyncio.ensure_future(self.get(result[1]))
         return True
+
+    async def share(self, path):
+        if os.path.isdir(path):
+            self.out("   %s is a folder: give the path of one file in it (e.g. a .wav)" % path)
+            return
+        try:
+            info = await self.session.share(path)
+        except OSError as e:
+            self.out("   can't share %s: %s" % (path, e))
+            return
+        self.out("   shared %s (%.1f MB). Its hash, for get on another test guest:\n   %s"
+                 % (info["name"], info["size"] / 1048576.0, info["hash"]))
+
+    async def get(self, digest):
+        started = self.clock()
+        path = await self.session.get(digest)
+        if path is None:
+            self.out("   nobody sent %s" % digest[:16])
+        else:
+            self.out("   got %s in %.1f s" % (path, self.clock() - started))
 
 
 async def run(args):
@@ -281,10 +315,11 @@ async def run(args):
     peer = "".join(secrets.choice(ALPHABET) for _ in range(4))  # its own identity, so it can join from the host's PC
     endpoint = await net.bind(settings)  # fresh node key each run
     tester = TestGuest(peer)
+    store = tempfile.mkdtemp(prefix="ableshare-testguest-")  # its own files, apart from the host's, gone at the end
     try:
         print("connecting...", flush=True)
         chan = await net.dial(endpoint, args.ticket)
-        guest = Guest(peer, args.name, chan, tester.deliver)
+        guest = Guest(peer, args.name, chan, tester.deliver, Files(store))
         tester.session = guest
         print("waiting for the host to approve %s (peer %s)..." % (args.name, peer), flush=True)
         refused = await guest.join()
@@ -313,6 +348,7 @@ async def run(args):
             session.cancel()
     finally:
         await endpoint.close()
+        shutil.rmtree(store, ignore_errors=True)
 
 
 def main():
