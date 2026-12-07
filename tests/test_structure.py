@@ -162,6 +162,7 @@ class OldLive(SyncTest):
         self.assertEqual(self.tick([self.insert()]), [])
         self.assertEqual(len(self.applier.parked), 1)
         self.assertEqual(self.app.browser.loads, [])  # first tick: found in the browser, not loaded yet
+        self.assertEqual(self.tick(), [])
         self.assertEqual(len(self.applier.parked), 1)          # waiting for Live to load it
         self.assertIs(self.song.view.selected_track, self.song.tracks[1])  # selection put back at once
         self.assertEqual(self.app.browser.loads[0][:2], ("Auto Filter", self.track))

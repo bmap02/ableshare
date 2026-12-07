@@ -327,6 +327,7 @@ class Applier(object):
                         break
                     log("browser: found %s" % title)
                     self._browser[title] = child
+                    yield PARK  # reading the browser and loading from it never share a tick
                     return child
             yield PARK  # never read two sections in one tick
         self._browser[title] = None

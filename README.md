@@ -3,8 +3,8 @@
 Real-time collaborative editing of one Ableton Live 12 set between friends, peer to peer. The host's own PC is the
 server.
 
-> **Status:** work in progress. Phases 1–5 are built and pass their offline tests; Phases 1–4 are confirmed in Live
-> (Phase 4 with the test guest on one PC). Phase 5 (structural edits) is ready for its first test in Live.
+> **Status:** work in progress. Phases 1–5 are built, pass their offline tests, and are confirmed in Live with the
+> test guest on one PC. Next: a real session with a friend's own Live across two networks, then samples (Phase 6).
 > See [Progress](#progress).
 
 ---
@@ -226,7 +226,7 @@ Ops:
 | 2 | Watching + echo guard: tempo, volume/pan/mute, device parameters, MIDI notes | ✅ built, tested in Live |
 | 3 | Stable IDs surviving reordering, save and reload; peer-prefixed IDs | ✅ built, tested in Live |
 | 4 | Two PCs syncing: host sequencer, conflict rules, iroh, join approval | ✅ built, tested in Live with the test guest; cross-network test pending |
-| 5 | Structural ops: create/delete/rename tracks, devices and clips | 🔶 built, offline tests pass; Live test pending |
+| 5 | Structural ops: create/delete/rename tracks, devices and clips | ✅ built, tested in Live with the test guest |
 | 6 | Joining mid-session: host sends the `.als` and samples over iroh | ⏳ |
 | 7 | Drift repair: per-track hashes, host resends a track on mismatch | ⏳ |
 | 8 | Per-user undo with inverse ops | ⏳ |
@@ -265,15 +265,23 @@ devices inside racks.
 become create/delete ops (a new or duplicated track is sent with its devices and clips; devices carry all parameter
 values, clips all their notes), and name changes become renames. Applying a peer's create or delete rebuilds the
 model at once with the peer's IDs, so Live's later notifications echo nothing. Creates say "after this ID" rather
-than an index. On Live before 12.3 (no `insert_device`) devices from peers are loaded through Live's browser — this also works
-for plugins and Max for Live devices that are installed on the receiving PC: the target track is selected for an
-instant (your selection is put back at once), the op waits up to ~5 s for the device to appear while other edits keep
-flowing, edits to that device wait for it, and the model claims it so it isn't echoed. It lands at the end of the
+than an index. On Live before 12.3 (no `insert_device`) devices from peers are loaded through Live's browser: only Live's own
+devices (the top level of Audio Effects, Instruments and MIDI Effects, one section read per tick) — walking the plug-in
+and Max for Live folders crashed Live 12.1.0, so a peer's plug-in or Max for Live device is reported, not added, on
+this Live. The target track is selected for an instant (your selection is put back at once), the op waits up to ~5 s
+for the device to appear while other edits keep flowing, edits to that device wait for it, and the model claims it so
+it isn't echoed. It lands at the end of the
 chain unless Live has `move_device`. Without `create_midi_clip`, an Arrangement MIDI clip is created as an empty
 Session clip in a free slot, copied into the Arrangement and removed (needs one free slot on that track).
 The startup line `probe: …` says which way this Live will do each (`devices via insert_device|browser`,
 `arrangement clips via create_midi_clip|session copy`). Browser loading follows the approach used by SameSet,
 learned from reading its Remote Script; the code here is our own.
+Confirmed in Live 12.1 with the test guest: a peer's track create/rename/delete, Auto Filter loaded through the browser
+without a crash, Session clip create/rename/delete, an Arrangement clip through the temporary Session clip (slot
+cleaned up), and a peer's plug-in reported instead of added; local clip create, rename, notes and delete reach the guest.
+Found while testing: when the host's Live can't apply a peer's op (a plug-in, a MIDI clip on an audio track) only the
+host sees the error — the peer is acknowledged as if it worked, so the sets can drift; and the test guest's `ids`
+lists IDs it sent, even ones that never existed.
 Known gaps: plugin *settings* only travel as the parameters Live exposes (presets come with Phase 6); group
 tracks can't be created through Live's API; audio clips wait for Phase 6; moving tracks/devices isn't synced (IDs
 keep everything correct regardless of order); contents of racks (chains) aren't synced yet.
