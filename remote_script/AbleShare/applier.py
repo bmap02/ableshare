@@ -113,6 +113,8 @@ class Applier(object):
                 if handler is None:
                     raise Bad("unknown op %r" % (op.get("op"),))
                 self.watcher.flush(op_keys(op))  # a pending local edit to the same thing is sent first...
+                if op.get("op") == "device.move":
+                    self.watcher.flush_structure(op.get("track"))
                 op = filter_incoming(op, self.watcher.pending)  # ...and then wins over this one
                 if op is None:
                     self.skipped += 1
@@ -367,6 +369,41 @@ class Applier(object):
             log("browser: found %s" % best.name)
         self._browser[key] = best
         return best
+
+    def op_device_move(self, op):
+        """Put a track's devices in a peer's order. Devices the peer didn't list (one I just added) end up after."""
+        track = self.model.track(op.get("track"))
+        order = op.get("order")
+        if not isinstance(order, list) or not all(isinstance(d, str) for d in order):
+            raise Bad("order must be a list of device ids")
+        mine = {d.id: d for d in track.devices}
+        wanted = [mine[d].obj for d in order if d in mine]  # a device that moved to another track isn't here
+        refused = []
+        for target, obj in enumerate(wanted):
+            current = next(i for i, d in enumerate(track.obj.devices) if same(d, obj))
+            if current != target:
+                try:
+                    call(self.watcher.song, "move_device", obj, track.obj, target)
+                except Unsupported:
+                    raise  # this Live has no move_device at all
+                except Exception:
+                    refused.append(str(obj.name))  # Live's rules, e.g. an audio effect before the instrument
+        if not refused:
+            self.watcher.rebuild_track(track.id, order_ok=True)
+            return
+        # Live may have moved a refused device part of the way: send the order it really has, so everyone matches it
+        self.watcher.rebuild_track(track.id)
+        raise Unsupported("Live wouldn't move %s there (for example, audio effects can't go before a MIDI track's "
+                          "instrument); everyone now gets the order this Live has" % ", ".join(refused))
+
+    def op_track_move(self, op):
+        """Live's API has no way to move a track, so say what order to drag them into by hand."""
+        order = op.get("order")
+        if not isinstance(order, list):
+            raise Bad("order must be a list of track ids")
+        names = [self.model.tracks_by_id[t].name for t in order if t in self.model.tracks_by_id]
+        raise Unsupported("a script can't move tracks in Live; to match, drag the tracks into this order: %s"
+                          % ", ".join(names))
 
     def op_device_delete(self, op):
         device = self.model.device(op.get("id"))

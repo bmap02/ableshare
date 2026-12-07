@@ -39,7 +39,7 @@ class StableIds(SyncTest):
         bass, drums = self.song.tracks
         bass_id, drums_id = self.tid(0), self.tid(1)
         self.song.tracks = [drums, bass]
-        self.assertEqual(self.tick(), [])
+        self.assertEqual(self.tick(), [{"op": "track.move", "order": [drums_id, bass_id]}])  # nothing else changes
         self.assertEqual([t.id for t in self.watcher.model.tracks], [drums_id, bass_id])
         bass.mute = True  # local edit on the moved track still uses its ID
         self.assertEqual(self.tick(), [{"op": "track.set", "track": bass_id, "prop": "mute", "value": True}])

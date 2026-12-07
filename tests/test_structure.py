@@ -16,6 +16,78 @@ def kinds(ops):
     return [op["op"] for op in ops]
 
 
+class Moves(SyncTest):
+    """Reordering devices on a track syncs; reordering tracks can't be done by a script, so it is explained."""
+
+    def setUp(self):
+        SyncTest.setUp(self)
+        self.track.insert_device("Auto Filter", 1)
+        self.tick()
+        self.synth, self.filter = self.track.devices
+        self.synth_id, self.filter_id = self.did(0, 0), self.did(0, 1)
+
+    def names(self):
+        return [d.name for d in self.track.devices]
+
+    def test_moving_a_device_in_live_sends_the_new_order(self):
+        self.song.move_device(self.filter, self.track, 0)
+        self.assertEqual(self.tick(), [{"op": "device.move", "track": self.tid(0), "order": [self.filter_id, self.synth_id]}])
+        self.assertEqual((self.tick(), self.tick()), ([], []))
+
+    def test_a_peers_move_is_applied_without_echo(self):
+        self.assert_no_echo([{"op": "device.move", "track": self.tid(0), "order": [self.filter_id, self.synth_id]}])
+        self.assertEqual(self.names(), ["Auto Filter", "Synth"])
+        self.assertEqual((self.did(0, 0), self.did(0, 1)), (self.filter_id, self.synth_id))  # IDs move with them
+
+    def test_unknown_devices_in_the_order_are_skipped(self):
+        self.assert_no_echo([{"op": "device.move", "track": self.tid(0), "order": ["gone.x", self.filter_id, self.synth_id]}])
+        self.assertEqual(self.names(), ["Auto Filter", "Synth"])
+
+    def test_a_device_i_just_added_is_sent_and_stays_after(self):
+        self.track.insert_device("Reverb", 2)  # not read yet when the peer's order arrives
+        ops = self.tick([{"op": "device.move", "track": self.tid(0), "order": [self.filter_id, self.synth_id]}])
+        self.assertEqual(kinds(ops), ["device.insert"])
+        self.assertEqual(self.names(), ["Auto Filter", "Synth", "Reverb"])
+        self.assertEqual(self.tick(), [])
+
+    def test_my_unconfirmed_reorder_wins(self):
+        self.song.move_device(self.filter, self.track, 0)  # mine: Auto Filter first
+        ops = self.tick([{"op": "device.move", "track": self.tid(0), "order": [self.synth_id, self.filter_id]}])
+        self.assertEqual(kinds(ops), ["device.move"])
+        self.assertEqual((self.names(), self.applier.skipped), (["Auto Filter", "Synth"], 1))
+
+    def test_a_move_live_refuses_is_explained_and_the_real_order_sent(self):
+        self.track.insert_device("Reverb", 2)
+        self.tick()
+        reverb_id = self.did(0, 2)
+        real = self.song.move_device
+
+        def like_live(device, track, index):  # the instrument stays first: an effect moves as far as it may, then refuses
+            if device is self.synth and index > 0:
+                raise RuntimeError("Couldn't move device.")
+            if device is not self.synth and index == 0:
+                real(device, track, 1)
+                raise RuntimeError("Couldn't move device.")
+            real(device, track, index)
+        self.song.move_device = like_live
+        ops = self.tick([{"op": "device.move", "track": self.tid(0), "order": [reverb_id, self.synth_id, self.filter_id]}])
+        self.assertEqual(self.names(), ["Synth", "Reverb", "Auto Filter"])  # the rest of the order was still applied
+        self.assertEqual(ops, [{"op": "device.move", "track": self.tid(0), "order": [self.synth_id, reverb_id, self.filter_id]}])
+        self.assertIn("Live wouldn't move Reverb, Synth there", self.applier.issues[0]["error"])
+        self.assertEqual(self.tick(), [])
+
+    def test_a_bad_order_is_reported(self):
+        self.tick([{"op": "device.move", "track": self.tid(0), "order": "nope"}])
+        self.assertIn("order must be a list", self.applier.issues[0]["error"])
+
+    def test_track_moves_are_sent_and_explained_not_applied(self):
+        bass, drums = self.song.tracks
+        bass_id, drums_id = self.tid(0), self.tid(1)
+        self.tick([{"op": "track.move", "order": [drums_id, bass_id]}])
+        self.assertEqual(list(self.song.tracks), [bass, drums])
+        self.assertIn("drag the tracks into this order: Drums, Bass", self.applier.issues[0]["error"])
+
+
 class LocalStructure(SyncTest):
     """Structural edits made in Live become ops."""
 

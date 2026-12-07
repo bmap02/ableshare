@@ -216,6 +216,12 @@ class DeviceEntry(object):
         self.params = [r(p.value) for p in obj.parameters]
 
 
+def moved(before, after):
+    """Did the IDs present in both lists change their order? (Adding or removing items is not a move.)"""
+    both = set(before) & set(after)
+    return [i for i in before if i in both] != [i for i in after if i in both]
+
+
 def find_expected(expect, obj):
     """expect: [(Live object, ID, extra)] objects the applier just created for a peer."""
     for item in expect:
@@ -332,9 +338,12 @@ class Changes(object):
         self.gone_devices = []      # IDs
         self.new_clips = []         # ClipEntry on a track that already existed
         self.gone_clips = []        # IDs
+        self.reordered = []         # TrackEntry whose devices that were already there changed order
+        self.tracks_reordered = False  # tracks that were already there changed order
 
     def __bool__(self):
-        return any((self.new_tracks, self.gone_tracks, self.new_devices, self.gone_devices, self.new_clips, self.gone_clips))
+        return any((self.new_tracks, self.gone_tracks, self.new_devices, self.gone_devices, self.new_clips, self.gone_clips,
+                    self.reordered, self.tracks_reordered))
 
     __nonzero__ = __bool__
 
@@ -389,9 +398,11 @@ class Model(object):
                 elif prev is not None:
                     self._track_changes(entry, prev, changes, gone)
             changes.gone_tracks = [t.id for t in old if t.id not in known and t.id not in gone]
+            changes.tracks_reordered = moved([t.id for t in old], [t.id for t in self.tracks])
         return changes
 
-    def rebuild_track(self, tid, expect=(), gone=()):
+    def rebuild_track(self, tid, expect=(), gone=(), order_ok=False):
+        """order_ok: the applier just put this track's devices in a peer's order; that isn't a local edit."""
         changes = Changes()
         for i, entry in enumerate(self.tracks):
             if entry.id == tid:
@@ -402,6 +413,8 @@ class Model(object):
                 self._index()
                 self._store(self.tracks[i])
                 self._track_changes(self.tracks[i], entry, changes, gone)
+                if order_ok:
+                    changes.reordered = []
                 break
         return changes
 
@@ -412,6 +425,8 @@ class Model(object):
         now_devices, now_clips = {d.id for d in entry.devices}, {c.id for c in entry.clips}
         changes.gone_devices.extend(d.id for d in prev.devices if d.id not in now_devices and d.id not in gone)
         changes.gone_clips.extend(c.id for c in prev.clips if c.id not in now_clips and c.id not in gone)
+        if moved([d.id for d in prev.devices], [d.id for d in entry.devices]):
+            changes.reordered.append(entry)
 
     @staticmethod
     def _ids(entry):

@@ -227,6 +227,17 @@ class Syncing(SessionTest):
         for clip in (host_clip, guest_clip):
             self.assertEqual(sorted((n.pitch, n.velocity) for n in clip._notes.values()), [(60, 10.0), (64, 20.0)])
 
+    async def test_device_moves_reach_the_other_live(self):
+        self.host.song.tracks[0].insert_device("Auto Filter", 1)
+        await self.settle()
+        host_track, guest_track = self.host.song.tracks[0], self.guest.song.tracks[0]
+        self.assertEqual([d.name for d in guest_track.devices], ["Synth", "Auto Filter"])
+        self.host.song.move_device(host_track.devices[1], host_track, 0)
+        await self.settle()
+        self.assertEqual([d.name for d in guest_track.devices], ["Auto Filter", "Synth"])
+        self.assertEqual([d.id for d in self.guest.watcher.model.tracks[0].devices],
+                         [d.id for d in self.host.watcher.model.tracks[0].devices])
+
     async def test_third_peer_sees_everything(self):
         third = Peer("tttt", Live.reload(self.host.song))
         await self.connect(third, "Thirdy")

@@ -33,6 +33,7 @@ HELP = """commands:
                                newdevice <track> max LFO
   deldevice <device>           newclip <track> <slot> [beats]  delclip <clip>
   rename track|device|clip <id> <new name>
+  order <track> <device> <device> ...   put a track's devices in this order (move one in Live first to see IDs)
   raw <json op>                send any op, e.g. raw {"op":"song.set","prop":"tempo","value":128}
   fight on|off                 answer every edit you make in Live with a different value for the same thing
   mirror on|off                send every edit you make back under the test guest's name (shows round trip)
@@ -66,6 +67,10 @@ def describe(op):
                                                          op.get("length"), len(op.get("notes") or []))
     elif kind in ("track.delete", "device.delete", "clip.delete"):
         what = op.get("id")
+    elif kind == "device.move":
+        what = "%s devices now: %s" % (op.get("track"), " ".join(op.get("order") or []))
+    elif kind == "track.move":
+        what = "tracks now: %s" % " ".join(op.get("order") or [])
     else:
         what = json.dumps(op)
     return "%s: %s" % (kind, what)
@@ -135,6 +140,8 @@ def parse(line, new_id=lambda: "test.%s" % secrets.token_hex(3), last_track=None
             raise ValueError("slot must be a whole number (0 = first scene)")
         return [{"op": "clip.create", "id": new_id(), "track": args[0], "place": ["slot", slot],
                  "length": num(args[2]) if len(args) == 3 else 4.0, "name": "Test clip", "notes": []}]
+    if cmd == "order" and len(args) >= 2:
+        return [{"op": "device.move", "track": args[0], "order": args[1:]}]
     if cmd == "rename" and len(args) >= 3 and args[0] in ("track", "device", "clip"):
         key = {"track": "track", "device": "device", "clip": "clip"}[args[0]]
         return [{"op": args[0] + ".set", key: args[1], "prop": "name", "value": " ".join(args[2:])}]
@@ -217,6 +224,11 @@ class TestGuest(object):
             self.devices.pop(op.get("id"), None)
         elif kind == "clip.delete":
             self.clips.discard(op.get("id"))
+        elif kind == "device.move":
+            for did in op.get("order") or []:
+                self.devices.setdefault(did, set())
+        elif kind == "track.move":
+            self.tracks.update(op.get("order") or [])
 
     def ids_text(self):
         lines = ["tracks:  " + (" ".join(sorted(self.tracks)) or "(none yet: move a fader in Live)")]

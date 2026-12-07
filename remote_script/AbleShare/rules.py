@@ -7,7 +7,8 @@
 - Creates are never skipped. An edit whose target no longer exists is ignored by the applier, so delete wins.
 """
 
-EDIT_OPS = frozenset(("song.set", "track.set", "mixer.set", "param.set", "notes.edit", "device.set", "clip.set"))
+EDIT_OPS = frozenset(("song.set", "track.set", "mixer.set", "param.set", "notes.edit", "device.set", "clip.set",
+                      "device.move", "track.move"))
 CREATE_OPS = frozenset(("track.create", "device.insert", "clip.create"))
 DELETE_OPS = frozenset(("track.delete", "device.delete", "clip.delete"))  # never skipped either: delete wins
 KNOWN_OPS = EDIT_OPS | CREATE_OPS | DELETE_OPS
@@ -35,6 +36,10 @@ def edit_keys(op):
         return [("device", op.get("device"), op.get("prop"))]
     if kind == "clip.set":
         return [("clip", op.get("clip"), op.get("prop"))]
+    if kind == "device.move":
+        return [("order", op.get("track"))]  # a track's whole device order: the later reorder wins
+    if kind == "track.move":
+        return [("order", None)]
     return []  # creates and deletes edit no shared key
 
 

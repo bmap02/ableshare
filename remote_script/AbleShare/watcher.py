@@ -37,7 +37,7 @@ def op_keys(op):
         return [("device", op.get("device"), op.get("prop"))]
     if kind == "clip.set":
         return [("clip", op.get("clip"), op.get("prop"))]
-    return []
+    return []  # device.move: a local reorder waiting to be read is in Watcher.structure (see flush_structure)
 
 
 class Binder(object):
@@ -127,6 +127,15 @@ class Watcher(object):
             if key in self.dirty:
                 self._diff_key(key)
 
+    def flush_structure(self, tid):
+        """Read this track's structure now if it changed (a peer's reorder is about to be applied over it)."""
+        if "song" in self.structure:
+            self.structure = set()
+            self.rebuild_song()  # covers every track
+        elif tid in self.structure:
+            self.structure.discard(tid)
+            self.rebuild_track(tid)
+
     def close(self):
         self.binder.unbind_all()
 
@@ -145,8 +154,8 @@ class Watcher(object):
         self._bind_all()
         self._report(changes)
 
-    def rebuild_track(self, tid, expect=(), gone=()):
-        changes = self.model.rebuild_track(tid, expect, gone)
+    def rebuild_track(self, tid, expect=(), gone=(), order_ok=False):
+        changes = self.model.rebuild_track(tid, expect, gone, order_ok)
         self.binder.unbind(tid)
         entry = self.model.tracks_by_id.get(tid)
         if entry is not None:
@@ -196,6 +205,11 @@ class Watcher(object):
         for clip in changes.new_clips:
             if clip.track not in new_track_ids and clip.track not in gone_tracks:
                 self._emit(self._clip_create(clip))
+        for entry in changes.reordered:  # after the creates, so the order can name new devices too
+            if entry.id not in new_track_ids and entry.id not in gone_tracks:
+                self._emit({"op": "device.move", "track": entry.id, "order": [d.id for d in entry.devices]})
+        if changes.tracks_reordered:
+            self._emit({"op": "track.move", "order": [t.id for t in self.model.tracks]})
 
     def _track_create(self, entry):
         i = self.model.tracks.index(entry)

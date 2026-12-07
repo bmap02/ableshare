@@ -105,6 +105,8 @@ computer with Python (Ableton not needed) to test a real connection across netwo
    - `newtrack midi Keys`, `deltrack <track>`, `newdevice <track> [native|plugin|max] <name>` (e.g.
      `newdevice <track> plugin Serum`, `newdevice <track> max LFO`), `deldevice <device>`,
      `newclip <track> <slot>`, `delclip <clip>`, `rename track|device|clip <id> <new name>` — structural edits
+   - `order <track> <device> <device> …` — put a track's devices in this order (move a device in Live first: the
+     test guest prints the IDs)
    - `quit`
 
 It uses its own temporary identity each run, so it can join from the same PC as the host.
@@ -200,7 +202,9 @@ Between companions (iroh, ALPN `ableshare/1`):
 
 Ops:
 - edits: `song.set` (tempo), `track.set` (mute, name), `mixer.set` (volume, pan), `param.set` (device parameter by
-  index), `notes.edit` (add / modify / remove notes by note ID), `device.set` (name), `clip.set` (name)
+  index), `notes.edit` (add / modify / remove notes by note ID), `device.set` (name), `clip.set` (name),
+  `device.move` (a track's whole device order), `track.move` (the whole track order; Live's API can't move tracks, so
+  receivers are told the order to drag them into)
 - creates: `track.create` (kind, name, after which track), `device.insert` (Live device name, name, all parameter
   values, after which device), `clip.create` (Session slot or Arrangement start, length, name, all notes)
 - deletes: `track.delete`, `device.delete`, `clip.delete`
@@ -210,6 +214,7 @@ Ops:
 {"op":"device.insert","id":"kngm.d4e5f6","track":"kngm.ab12cd","after":null,"name":"Lead","class":"Operator","source":"native","params":[1.0,0.5]}
 {"op":"clip.create","id":"kngm.c7h8j9","track":"kngm.ab12cd","place":["slot",2],"length":4.0,"name":"Riff","notes":[…]}
 {"op":"track.delete","id":"kngm.ab12cd"}
+{"op":"device.move","track":"kngm.ab12cd","order":["kngm.d4e5f6","kngm.x1y2z3"]}
 ```
 
 ### Security notes
@@ -300,6 +305,17 @@ saw the error. Now (companion 0.5.5) every Live's refusals go to the op's author
 `Alice's Live could not apply your device.insert 'Serum' (edit #14), so your sets now differ: …` (confirmed in Live
 with the test guest: the host's Live refusing the guest's Serum reached the guest within ms). The sets still
 differ until Phase 7 repairs drift. Still open: the test guest's `ids` lists IDs it sent, even ones that never existed.
+Moves (0.5.9): reordering devices on a track sends `device.move` with the track's whole device order (only when
+devices that were already there change order; adding or removing isn't a move), applied with `move_device`; the
+later reorder wins, and an unacknowledged local reorder holds off incoming ones. Live's API has no way to move a
+track (Live's own scripts have none; SameSet doesn't apply its `track.move` either), so a `track.move` is sent and
+each receiver is told the order to drag the tracks into, and the author gets the usual "your sets now differ".
+A device dragged to another track is seen as deleted on one track and new on the other. If Live refuses part of a
+move (an audio effect can't go before a MIDI track's instrument), the rest is still applied, the author is told why, and
+the order Live really has is sent to everyone so all sets match. Confirmed in Live 12.1 with the test guest: a local
+reorder reached the guest, and a guest's order was applied (Live kept Serum first, as it must).
+Moving an Arrangement MIDI clip needs no op of its own: Live replaces the clip with a new one at the new position, so
+it syncs as `clip.delete` + `clip.create` (with all notes; the clip gets a new ID). Confirmed in Live 12.1.
 Known gaps: plugin *settings* only travel as the parameters Live exposes (presets come with Phase 6); group
-tracks can't be created through Live's API; audio clips wait for Phase 6; moving tracks/devices isn't synced (IDs
-keep everything correct regardless of order); contents of racks (chains) aren't synced yet.
+tracks can't be created through Live's API; audio clips wait for Phase 6; track order can't be synced (see above);
+contents of racks (chains) aren't synced yet.
