@@ -35,7 +35,9 @@ server.
 2. While my own edit to something is not yet stamped by the host, incoming edits to that same thing are skipped
    (mine will be stamped later and win anyway, so this avoids flicker). Notes are checked one note at a time.
 3. Creates are never dropped.
-4. A delete beats edits: an edit to something that no longer exists is ignored.
+4. A delete beats edits: an edit to something that no longer exists is ignored. Live's log gets one line per unknown
+   target (`AbleShare: ignored mixer.set: no track 'kngm.x7q2mz'`), since a target that was never there means the
+   sets' IDs have drifted (e.g. a set reopened without saving).
 
 ### IDs
 Every track, device, MIDI clip and new note gets an ID like `kngm.x7q2mz`: the creating install's peer ID plus

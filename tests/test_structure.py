@@ -326,6 +326,13 @@ class RemoteStructure(SyncTest):
                    {"op": "track.delete", "id": tid}])  # deleted twice: the second is ignored too
         self.assertEqual((self.applier.missing, self.applier.issues), (2, []))
 
+    def test_edits_for_an_unknown_target_are_logged_once_each(self):
+        sweep = [{"op": "mixer.set", "track": "stale.id", "param": "volume", "value": v / 10} for v in range(5)]
+        self.tick(sweep + [{"op": "clip.set", "clip": "gone.clip", "prop": "muted", "value": True}])
+        ignored = [l for l in self.logs if l.startswith("ignored ")]
+        self.assertEqual(ignored, ["ignored mixer.set: no track 'stale.id'", "ignored clip.set: no clip 'gone.clip'"])
+        self.assertEqual(self.applier.missing, 6)
+
 
 class OldLive(SyncTest):
     """Live 12.1.0: no insert_device (devices load through the browser) and no create_midi_clip."""

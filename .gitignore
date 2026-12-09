@@ -17,6 +17,9 @@ Thumbs.db
 docs/sameset-notes.md
 docs/session-notes.md
 
+# graphify knowledge graph (rebuilt locally)
+graphify-out/
+
 # Live sets and runtime files that may end up here while testing
 *.als
 *.alc

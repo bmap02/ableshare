@@ -96,6 +96,7 @@ class Applier(object):
         self.issues = []  # ops that could not be applied, for the companion
         self.skipped = 0  # incoming edits held off by my own unacknowledged edit to the same key
         self.missing = 0  # incoming edits whose target is gone
+        self._logged_missing = set()  # targets already logged as missing (each once, so a sweep can't flood the log)
 
     @property
     def model(self):
@@ -140,10 +141,19 @@ class Applier(object):
                 result = handler(op)
                 if isinstance(result, types.GeneratorType):
                     self._step([result, op, {op.get("id")}], first=True)
-            except Missing:
-                self.missing += 1
+            except Missing as e:
+                self._dropped(op, e)
             except Exception as e:  # a bad op is reported and skipped; the rest keep flowing
                 self.issues.append({"op": op, "error": "%s: %s" % (type(e).__name__, e)})
+
+    def _dropped(self, op, error):
+        """An op whose target isn't here is dropped: right when a peer deleted it (delete wins), but when it was never
+        here (IDs drifted, e.g. a set reopened unsaved) this log line is the only sign the sets differ."""
+        self.missing += 1
+        why = str(error)
+        if why not in self._logged_missing and len(self._logged_missing) < 1000:
+            self._logged_missing.add(why)
+            self.watcher.log("ignored %s: %s" % (op.get("op") if isinstance(op, dict) else "an op", why))
 
     def _waiting_on(self, op):
         refs = {op.get(k) for k in ("id", "device", "track", "clip")}
@@ -157,8 +167,8 @@ class Applier(object):
             done = next(generator) != PARK
         except StopIteration:
             pass
-        except Missing:
-            self.missing += 1
+        except Missing as e:
+            self._dropped(op, e)
         except Exception as e:
             self.issues.append({"op": op, "error": "%s: %s" % (type(e).__name__, e)})
         if not done:
