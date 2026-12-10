@@ -20,10 +20,11 @@ from . import config, net
 from . import install
 from .bridge import Bridge
 from .files import Files
-from .live_link import LiveLink, app_dir
+from .live_link import LiveLink, app_dir, log_file
 from .session import Guest, Host
 
 log = logging.getLogger("ableshare")
+ops_log = logging.getLogger("ableshare.ops")
 
 
 class Console(object):
@@ -68,8 +69,9 @@ def log_live(msg):
             log.warning("Live could not apply %s: %s", json.dumps(issue.get("op")), issue.get("error"))
 
 
-async def run(args, approve=None, on_invite=None):
-    """approve/on_invite: the window's join prompt and invite display; without them, the terminal is used."""
+async def run(args, approve=None, on_invite=None, on_ops=None):
+    """approve/on_invite/on_ops: the window's join prompt, invite display and edit summary; without them, the
+    terminal is used."""
     settings = config.load_config()
     if args.name:
         settings["name"] = args.name
@@ -83,7 +85,9 @@ async def run(args, approve=None, on_invite=None):
     def from_live(msg):
         if msg.get("type") == "ops" and isinstance(msg.get("ops"), list):
             for op in msg["ops"]:
-                log.info("Live op: %s", json.dumps(op))
+                ops_log.info("Live op: %s", json.dumps(op))  # the full edit, for companion.log (the window summarises)
+            if on_ops:
+                on_ops(msg["ops"])
             bridge.from_live(msg["ops"])
         else:
             log_live(msg)
@@ -185,7 +189,7 @@ def main():
         logging.basicConfig(
             level=logging.INFO, format="%(asctime)s AbleShare: %(message)s",
             handlers=[logging.StreamHandler(),
-                      logging.FileHandler(os.path.join(app_dir(), "companion.log"), encoding="utf-8")])
+                      log_file()])
         asyncio.run(run(args))
     except (KeyboardInterrupt, EOFError):
         pass

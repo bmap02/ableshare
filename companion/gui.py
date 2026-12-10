@@ -11,18 +11,21 @@ import os
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import messagebox
 
 from . import config, install, net
-from .live_link import app_dir
+from .activity import describe_ops
+from .live_link import log_file
 
 log = logging.getLogger("ableshare")
 
 # Midnight
 BG, PANEL, FIELD, LINE = "#0b0f1a", "#121829", "#1a2237", "#262f4a"
 TEXT, DIM, ACCENT, ACCENT_HI, GOOD, BAD = "#e7eaf3", "#8a93ab", "#6d5dfc", "#8577ff", "#3ecf8e", "#ff6b6b"
+MAX_FEED_LINES = 2000
 GONE = "#ffa94d"  # someone left or a connection dropped
 # Windows 11's own UI fonts, falling back to Windows 10's (picked once Tk is running)
 FONTS = {"text": ("Segoe UI Variable Text", "Segoe UI"),
@@ -60,7 +63,8 @@ class ToQueue(logging.Handler):
         self.q = q
 
     def emit(self, record):
-        self.q.put(("log", self.format(record)))
+        if record.name != "ableshare.ops":  # each edit's full JSON goes to companion.log only; the feed summarises it
+            self.q.put(("log", self.format(record)))
 
 
 class App(object):
@@ -86,9 +90,8 @@ class App(object):
 
         handler = ToQueue(self.q)
         handler.setFormatter(logging.Formatter("%(asctime)s  %(message)s", "%H:%M:%S"))
-        os.makedirs(app_dir(), exist_ok=True)
         logging.basicConfig(level=logging.INFO, format="%(asctime)s AbleShare: %(message)s", handlers=[
-            handler, logging.FileHandler(os.path.join(app_dir(), "companion.log"), encoding="utf-8")])
+            handler, log_file()])
 
         self.start_view = self._start_view()
         self.session_view = self._session_view()
@@ -206,6 +209,7 @@ class App(object):
 
         # someone asking to join: shown here, one request at a time, instead of a separate popup window
         self.asks = []  # [(info, future)] waiting for an answer, oldest first
+        self.feed_key, self.feed_count = None, 0  # the last edit line, so repeats update it (see _feed)
         self.ask_panel = tk.Frame(view, bg=PANEL, padx=10, pady=6, highlightthickness=1, highlightbackground=ACCENT)
         self._button(self.ask_panel, "Decline", lambda: self._answer(False), primary=False, small=True).pack(side="right")
         self._button(self.ask_panel, "Accept", lambda: self._answer(True), small=True).pack(side="right", padx=(0, 6))
@@ -265,7 +269,8 @@ class App(object):
     def _companion(self, args):
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
-        self.task = self.loop.create_task(self.run_companion(args, approve=self._approve, on_invite=self._invite))
+        self.task = self.loop.create_task(self.run_companion(args, approve=self._approve, on_invite=self._invite,
+                                                             on_ops=lambda ops: self.q.put(("ops", ops))))
         try:
             self.loop.run_until_complete(self.task)
         except asyncio.CancelledError:
@@ -303,6 +308,9 @@ class App(object):
                 elif kind == "ask":
                     self.asks.append(data)
                     self._show_ask()  # shows it, or updates the "more waiting" count
+                elif kind == "ops":
+                    for key, text in describe_ops(data):
+                        self._feed(key, text)
                 elif kind == "stopped":
                     self._set_status("Stopped", BAD)
                     self.task = None
@@ -333,7 +341,24 @@ class App(object):
             self.loop.call_soon_threadsafe(lambda f=future: f.done() or f.set_result(yes))
         self._show_ask()
 
+    def _feed(self, key, text):
+        """One line about your edits. The same kind of edit again replaces the last line and counts up, so a tempo
+        drag is one line, not a hundred."""
+        if key is not None and key == self.feed_key and self.log.compare("feed_start", "<", "end"):
+            self.feed_count += 1
+            self.log.configure(state="normal")
+            self.log.delete("feed_start", "end-1c")
+            self.log.insert("feed_start", "%s  %s  (x%d)\n" % (time.strftime("%H:%M:%S"), text, self.feed_count))
+            self.log.see("end")
+            self.log.configure(state="disabled")
+            return
+        self._log("%s  %s" % (time.strftime("%H:%M:%S"), text))
+        self.log.mark_set("feed_start", "end-2l linestart")
+        self.log.mark_gravity("feed_start", "left")
+        self.feed_key, self.feed_count = key, 1
+
     def _log(self, line):
+        self.feed_key = None  # anything else in between starts a new line
         kind, value = read_line(line)
         if kind == "set":
             self.set_label.configure(text="Set: " + value)
@@ -349,6 +374,9 @@ class App(object):
             "good" if any(w in line for w in ("joined", "connected", "received", "sent ")) else None
         self.log.configure(state="normal")
         self.log.insert("end", line + "\n", tag)
+        lines = int(self.log.index("end-1c").split(".")[0])
+        if lines > MAX_FEED_LINES:  # a long session of knob tweaks would otherwise keep every line in memory
+            self.log.delete("1.0", "%d.0" % (lines - MAX_FEED_LINES + 1))
         self.log.see("end")
         self.log.configure(state="disabled")
 

@@ -188,7 +188,7 @@ class Applier(object):
             raise Bad("song.set supports prop tempo")
         song = self.watcher.song
         song.tempo = min(max(number(op.get("value")), 20.0), 999.0)
-        self.model.tempo = r(song.tempo)
+        self.model.tempo, self.model.tempo_tick = r(song.tempo), self.model.tick  # its unwarped clips rescale next
 
     def op_track_set(self, op):
         entry, prop, value = self.model.track(op.get("track")), op.get("prop"), op.get("value")

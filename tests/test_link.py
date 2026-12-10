@@ -198,6 +198,32 @@ class SurfaceTests(unittest.TestCase):
         finally:
             companion.stop()
 
+    def test_a_set_the_script_cannot_watch_is_reported_to_the_companion(self):
+        import time
+        import AbleShare.surface as surface_module
+        real = surface_module.Watcher
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("Main, Group and Return Tracks have no arrangement clips")
+        surface_module.Watcher = broken
+        try:
+            surface = AbleShare.create_instance(None)
+        finally:
+            surface_module.Watcher = real
+        self.assertIs(surface.link.hello["watching"], False)
+        companion = Companion()
+        try:
+            with self.assertLogs("ableshare.live", "WARNING") as logs:
+                self.assertTrue(wait_for(surface.link.ready, surface.update_display))
+                for _ in range(100):
+                    if logs.output:
+                        break
+                    time.sleep(0.01)
+            self.assertIn("could not start watching this set", logs.output[0])
+            surface.disconnect()
+        finally:
+            companion.stop()
+
     def test_exception_in_tick_never_reaches_live(self):
         surface = AbleShare.create_instance(None)
 

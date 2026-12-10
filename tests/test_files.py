@@ -85,6 +85,25 @@ class Store(TempDirs):
         self.assertEqual(files.path(digest), os.path.abspath(path))
 
 
+    async def test_sharing_the_same_unchanged_file_again_does_not_re_read_it(self):
+        import companion.files as files_module
+        path, digest, _ = self.sample()
+        files, reads = self.store("me"), []
+        real = files_module.hash_file
+        files_module.hash_file = lambda p: reads.append(p) or real(p)
+        try:
+            for _ in range(3):  # e.g. a clip moved twice in the Arrangement
+                self.assertEqual((await files.add(path))["hash"], digest)
+            self.assertEqual(len(reads), 1)
+            with open(path, "ab") as f:  # the file changed: it must be read again
+                f.write(b"more")
+            os.utime(path, ns=(1, 2))
+            self.assertNotEqual((await files.add(path))["hash"], digest)
+            self.assertEqual(len(reads), 2)
+        finally:
+            files_module.hash_file = real
+
+
 class Transfers(TempDirs):
     """A host and guests with real session logic over in-memory connections."""
 

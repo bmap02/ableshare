@@ -48,6 +48,14 @@ def app_dir():
     return os.path.join(base, "AbleShare")
 
 
+def log_file():
+    """companion.log in AppData, kept to about 5 MB (one older file is kept beside it)."""
+    from logging.handlers import RotatingFileHandler
+    os.makedirs(app_dir(), exist_ok=True)
+    return RotatingFileHandler(os.path.join(app_dir(), "companion.log"), maxBytes=5_000_000, backupCount=1,
+                               encoding="utf-8")
+
+
 def encode(msg):
     return (json.dumps(msg, separators=(",", ":")) + "\n").encode("utf-8")
 
@@ -104,6 +112,9 @@ class LiveLink:
             self.writer = writer
             writer.write(encode({"type": "welcome", "proto": PROTO, "companion": VERSION}))
             log.info("Live connected (peer %s, script %s, Live %s)", hello.get("peer"), hello.get("script"), hello.get("live"))
+            if hello.get("watching") is False:
+                log.warning("AbleShare in Live could not start watching this set, so nothing will sync "
+                            "(Live's log has the error: lines with 'AbleShare:' in Preferences\\Log.txt)")
             name = live_set_name()
             if name:
                 log.info("Live set: %s", name)

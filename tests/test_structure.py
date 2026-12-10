@@ -131,6 +131,54 @@ class ClipSettings(SyncTest):
         self.assertEqual((ops[0]["id"], ops[1]["length"]), (old_id, 2.0))
 
 
+    def unwarped_hits(self):
+        import tempfile
+        fd, path = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
+        self.addCleanup(os.remove, path)
+        self.song.create_audio_track(-1)
+        self.tick()
+        track, hits = self.song.tracks[-1], []
+        for start in (8.0, 16.0):  # e.g. two kick hits, unwarped: they play for a fixed time
+            clip = track.create_audio_clip(path, start)
+            object.__setattr__(clip, "warping", False)
+            object.__setattr__(clip, "timeline", 0.5)
+            hits.append(clip)
+        self.tick()
+        self.tick()
+        return hits
+
+    def ticks(self, n, remote=None):
+        ops = self.tick(remote)
+        for _ in range(n - 1):
+            ops += self.tick()
+        return ops
+
+    def test_a_tempo_drag_does_not_resend_unwarped_clips_but_a_real_trim_does(self):
+        hits = self.unwarped_hits()
+        for tempo, length in ((130.0, 0.55), (150.0, 0.62), (240.0, 1.0)):  # a drag: Live updates the lengths a tick
+            self.song.tempo = tempo                                          # after the tempo, by its own rounding
+            self.tick()
+            for clip in hits:
+                object.__setattr__(clip, "timeline", length)
+                clip._notify("end_time")
+        self.assertEqual(kinds(self.ticks(10)), [])  # just the tempo went out above: friends' Lives rescale their own
+        self.ticks(20)  # well after the tempo change, someone really trims one
+        object.__setattr__(hits[0], "timeline", 0.75)
+        hits[0]._notify("end_time")
+        ops = self.ticks(8)
+        self.assertEqual(kinds(ops), ["clip.delete", "clip.create"])
+        self.assertEqual(ops[1]["length"], 0.75)
+
+    def test_a_peers_tempo_change_does_not_send_my_rescaled_unwarped_clips_back(self):
+        hits = self.unwarped_hits()
+        self.tick([{"op": "song.set", "prop": "tempo", "value": self.song.tempo * 2}])
+        for clip in hits:
+            object.__setattr__(clip, "timeline", 1.0)
+            clip._notify("end_time")
+        self.assertEqual(self.ticks(10), [])
+
+
 class Moves(SyncTest):
     """Reordering devices on a track syncs; reordering tracks can't be done by a script, so it is explained."""
 

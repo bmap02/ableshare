@@ -61,6 +61,7 @@ class Files(object):
         self.index_path = os.path.join(self.root, "index.json")
         self.paths = {}       # hash -> path of a complete copy on this PC
         self.waiting = {}     # hash -> Future set when it arrives
+        self.hashed = {}      # (path, size, modified time) -> hash of a file we share: unchanged files aren't re-read
         try:
             with open(self.index_path, encoding="utf-8") as f:
                 saved = json.load(f)
@@ -79,9 +80,13 @@ class Files(object):
     async def add(self, path):
         """Share a file that is on this PC: returns its {hash, name, size}. It is not copied."""
         path = os.path.abspath(path)
-        digest = await asyncio.to_thread(hash_file, path)
+        st = os.stat(path)
+        key = (path, st.st_size, st.st_mtime_ns)
+        digest = self.hashed.get(key)
+        if digest is None:  # moving or trimming a clip shares the same file again: don't re-read it
+            digest = self.hashed[key] = await asyncio.to_thread(hash_file, path)
         self._remember(digest, path)
-        return {"hash": digest, "name": safe_name(os.path.basename(path)), "size": os.path.getsize(path)}
+        return {"hash": digest, "name": safe_name(os.path.basename(path)), "size": st.st_size}
 
     def wait(self, digest):
         """A future that is set to the local path when this file is complete here."""

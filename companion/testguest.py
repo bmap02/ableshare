@@ -20,6 +20,7 @@ import threading
 import time
 
 from . import net
+from .activity import describe_ops
 from .config import ALPHABET, load_config
 from .files import Files
 from .session import Guest
@@ -45,6 +46,7 @@ HELP = """commands:
   raw <json op>                send any op, e.g. raw {"op":"song.set","prop":"tempo","value":128}
   fight on|off                 answer every edit you make in Live with a different value for the same thing
   mirror on|off                send every edit you make back under the test guest's name (shows round trip)
+  details on|off               show each incoming edit in full (IDs, and the hash to get a file with)
   quit"""
 
 log = logging.getLogger("ableshare.testguest")
@@ -171,7 +173,7 @@ def parse(line, new_id=lambda: "test.%s" % secrets.token_hex(3), last_track=None
     if cmd == "raw" and args:
         op = json.loads(line.split(None, 1)[1])
         return op if isinstance(op, list) else [op]
-    if cmd in ("fight", "mirror") and len(args) == 1 and args[0].lower() in ("on", "off"):
+    if cmd in ("fight", "mirror", "details") and len(args) == 1 and args[0].lower() in ("on", "off"):
         return (cmd, args[0].lower() == "on")
     if cmd == "sweep" and args:
         return ("sweep", args[0], num(args[1]) if len(args) > 1 else 3.0)
@@ -183,13 +185,36 @@ def parse(line, new_id=lambda: "test.%s" % secrets.token_hex(3), last_track=None
 class TestGuest(object):
 
     def __init__(self, peer, out=print, clock=time.monotonic):
-        self.peer, self.out, self.clock = peer, out, clock
+        self.peer, self._print, self.clock = peer, out, clock
+        self.last_key, self.count = None, 0  # the last edit line, so the same kind again updates it in place
+        self.details = False  # "details on": the full op (IDs, file hashes for get) instead of the short line
         self.session = None   # Guest
         self.lseq = 0
         self.sent = {}        # lseq -> time sent, to report the round trip
         self.fight = self.mirror = False
         self.tracks, self.devices, self.clips = set(), {}, set()
         self.last_track = None
+
+    def out(self, line):
+        self.last_key = None
+        self._print(line)
+
+    def show(self, stamped):
+        """Friends' edits as short lines like the window's, e.g. "02:36:48  bmap changed the tempo to 140  (x26)"."""
+        names = {p.get("peer"): p.get("name") for p in getattr(self.session, "roster", None) or []}
+        foreign = [op for op in stamped if op.get("by") != self.peer]
+        if not foreign or self.details:
+            return
+        who = names.get(foreign[0].get("by")) or foreign[0].get("by") or "someone"
+        for key, text in describe_ops(foreign, who):
+            line = "%s  %s" % (time.strftime("%H:%M:%S"), text)
+            if key is not None and key == self.last_key:
+                self.count += 1
+                self._print("\x1b[1A\x1b[2K%s  (x%d)" % (line, self.count))  # rewrite the line above
+            else:
+                self._print(line)
+                self.count = 1
+            self.last_key = key
 
     def submit(self, ops):
         for op in ops:
@@ -199,6 +224,7 @@ class TestGuest(object):
         self.session.submit(ops)
 
     def deliver(self, stamped):
+        self.show(stamped)
         for op in stamped:
             if op.get("by") == self.peer:
                 started = self.sent.pop(op.get("lseq"), None)
@@ -206,7 +232,8 @@ class TestGuest(object):
                     self.out("   acked %s (seq %s) in %d ms" % (op.get("op"), op.get("seq"),
                                                                round((self.clock() - started) * 1000)))
                 continue
-            self.out("<- %s  %s  (seq %s)" % (op.get("by"), describe(op), op.get("seq")))
+            if self.details:
+                self.out("<- %s  %s  (seq %s)" % (op.get("by"), describe(op), op.get("seq")))
             self._remember(op)
             reply = []
             if self.fight:
@@ -290,7 +317,7 @@ class TestGuest(object):
             self.out(HELP)
         elif cmd == "ids":
             self.out(self.ids_text())
-        elif cmd in ("fight", "mirror"):
+        elif cmd in ("fight", "mirror", "details"):
             setattr(self, cmd, result[1])
             self.out("   %s %s" % (cmd, "on" if result[1] else "off"))
         elif cmd == "sweep":
@@ -384,7 +411,9 @@ def main():
     parser.add_argument("--name", default="Tester")
     parser.add_argument("--relay", help="default, disabled, or https URL of your own relay")
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S")  # like the window
+    if os.name == "nt":
+        os.system("")  # turns on the Windows console's escape codes, so a repeated edit can rewrite its line
     try:
         asyncio.run(run(args))
     except KeyboardInterrupt:

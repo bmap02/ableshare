@@ -143,6 +143,19 @@ def read_props(clip, props):
     return out
 
 
+TEMPO_WINDOW_TICKS = 15  # ~1.5 s: Live rescales unwarped clips a little after the tempo moves, and we read them later
+
+
+def tempo_rescaled(old, place, model):
+    """True when an unwarped Arrangement clip's end moved only because the tempo just changed: it plays for a fixed
+    time, so Live stretches its length in beats with the tempo while its start stays. Not anyone's edit, and each
+    friend's Live does the same, so it isn't sent (one tempo drag used to re-send every such clip). Live updates
+    lengths a tick or two after the tempo, so this goes by time since the tempo change, not by the ratio.
+    shortcut: a real trim of an unwarped clip within ~1.5 s of a tempo change isn't sent; drift repair would fix it"""
+    return (old.audio and old.props.get("warping") is False and old.place == place
+            and model.tick - model.tempo_tick <= TEMPO_WINDOW_TICKS)
+
+
 class ClipEntry(object):
     """A clip. MIDI: its notes under shared note IDs mapped to this machine's Live note IDs. Audio: its file and
     settings (the file travels separately; see the companion)."""
@@ -349,7 +362,8 @@ class TrackEntry(object):
                     entries.append(old)
                 return
             if old is not None and place[0] == "arr" and (old.place != place or old.end is None
-                                                          or abs(old.end - end) > START_TOLERANCE):
+                                                          or abs(old.end - end) > START_TOLERANCE) \
+                    and not tempo_rescaled(old, place, model):
                 old = None  # same Live clip, but an edge was dragged: sent as a new clip (the old one goes)
             if old is None:
                 expected = find_expected(expect, obj)
@@ -410,6 +424,7 @@ class Model(object):
 
     def __init__(self, song, peer, log=lambda text: None):
         self.song, self.peer, self.log = song, peer, log
+        self.tick, self.tempo_tick = 0, -1000  # watcher ticks, and the tick the tempo last changed (mine or a peer's)
         self.tracks = []
         self.claims = {}  # track ID -> [device IDs] of devices being loaded for a peer: the next new ones get them
         self._store_failed = False

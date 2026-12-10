@@ -141,6 +141,7 @@ class Watcher(object):
 
     def process(self, budget):
         """Diff dirty keys until the time budget runs out; ops go to self.outbox."""
+        self.model.tick += 1
         for tid in list(self.settling):
             self.settling[tid] -= 1
             if self.settling[tid] <= 0:
@@ -293,7 +294,7 @@ class Watcher(object):
         if kind == "song":
             value = r(self.song.tempo)
             if value != model.tempo:
-                model.tempo = value
+                model.tempo, model.tempo_tick = value, model.tick
                 return {"op": "song.set", "prop": "tempo", "value": value}
         elif kind == "track":
             entry, prop = model.tracks_by_id.get(key[1]), key[2]

@@ -8,7 +8,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from companion.gui import parse_roster, read_line  # noqa: E402
+from companion.gui import describe_ops, parse_roster, read_line  # noqa: E402
 from companion.session import clean_name  # noqa: E402
 
 
@@ -37,6 +37,31 @@ class SessionBox(unittest.TestCase):
                          [("bmap", ["host", "you"]), (name, [])])
         self.assertEqual(clean_name(""), "?")
         self.assertLessEqual(len(clean_name("x" * 100)), 40)
+
+
+class EditFeed(unittest.TestCase):
+    """Your edits as short lines: repeats share a key (so the window counts them), bursts become one line."""
+
+    def test_a_tempo_drag_and_a_knob_turn_repeat_under_one_key(self):
+        a = describe_ops([{"op": "song.set", "prop": "tempo", "value": 138.0}])
+        b = describe_ops([{"op": "song.set", "prop": "tempo", "value": 82.0}])
+        self.assertEqual(a[0][0], b[0][0])
+        self.assertEqual(b[0][1], "You changed the tempo to 82")
+        knob = [{"op": "param.set", "device": "d1", "index": 3, "value": 0.5}]
+        other = [{"op": "param.set", "device": "d1", "index": 4, "value": 0.5}]
+        self.assertNotEqual(describe_ops(knob)[0][0], describe_ops(other)[0][0])
+
+    def test_a_moved_clip_is_one_line_not_a_delete_and_a_create(self):
+        self.assertEqual(describe_ops([{"op": "clip.delete", "id": "a"},
+                                       {"op": "clip.create", "id": "b", "track": "t", "name": "Kick"}]),
+                         [(("move", "Kick"), 'You moved "Kick"')])
+
+    def test_many_changes_at_once_become_one_summary(self):
+        ops = [{"op": "clip.delete", "id": str(i)} for i in range(16)] + \
+              [{"op": "clip.create", "id": "n%d" % i, "track": "t%d" % (i % 4), "name": "Kick"} for i in range(16)]
+        self.assertEqual(describe_ops(ops), [(None, "You changed 16 clips on 4 tracks")])
+        mixed = ops + [{"op": "song.set", "prop": "tempo", "value": 120.0}]
+        self.assertEqual(describe_ops(mixed), [(None, "You made 33 changes")])
 
 
 if __name__ == "__main__":

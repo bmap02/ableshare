@@ -76,6 +76,17 @@ class Replies(unittest.TestCase):
     def incoming(self, **op):
         self.tester.deliver([dict(op, by="hhhh", seq=7, lseq=3)])
 
+    def test_a_friends_tempo_drag_is_one_line_that_counts_up(self):
+        self.session.roster = [{"peer": "hhhh", "name": "bmap"}]
+        for value in (122.0, 111.0, 95.0):
+            self.incoming(op="song.set", prop="tempo", value=value)
+        self.assertTrue(self.lines[0].endswith("bmap changed the tempo to 122"))
+        self.assertTrue(self.lines[-1].startswith("\x1b[1A"))  # rewrites the line above...
+        self.assertTrue(self.lines[-1].endswith("bmap changed the tempo to 95  (x3)"))  # ...with the count
+        self.tester.handle("details on")
+        self.incoming(op="song.set", prop="tempo", value=90.0)
+        self.assertIn("song.set", self.lines[-1])  # the full form, for IDs and file hashes
+
     def test_round_trip_is_reported_on_ack(self):
         self.tester.handle("tempo 100")
         self.now[0] = 0.042
