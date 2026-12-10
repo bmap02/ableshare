@@ -88,7 +88,11 @@ That's it for every set from now on. When you start a session, AbleShare shows `
   Friends: unzip it and open the `.als`. (A later version will send the set automatically.)
 - **Only change the set while you're connected**, or the copies drift apart.
 - **Save now and then** (`Ctrl+S`) on every PC.
-- **After updating AbleShare**, restart Live.
+- **Everyone runs the same AbleShare version.** When a newer one is on GitHub, AbleShare offers to update itself when
+  it opens. After updating, restart Live.
+
+To remove AbleShare, click **Uninstall** at the bottom of its window (close Live first). It removes the Remote Script,
+AbleShare's settings and logs, and the exe; received samples stay in `Documents\AbleShare\Samples`.
 
 ## Troubleshooting
 

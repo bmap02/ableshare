@@ -51,6 +51,26 @@ class Install(unittest.TestCase):
         finally:
             os.environ["APPDATA"] = old
 
+    def test_uninstall_removes_the_script_and_settings_but_not_a_developers_link(self):
+        install.install([self.lib])
+        data = os.path.join(self.tmp, "AppData", "AbleShare")
+        os.makedirs(data)
+        open(os.path.join(data, "node_key"), "w").close()
+        self.assertEqual(install.uninstall(data, [self.lib]), [])
+        self.assertFalse(os.path.exists(self.target) or os.path.exists(data))
+        self.assertEqual(install.uninstall(data, [self.lib]), [])  # already gone: nothing to report
+
+        repo = os.path.join(self.tmp, "repo")
+        os.makedirs(os.path.join(repo, "keep"))
+        os.makedirs(os.path.dirname(self.target), exist_ok=True)
+        if os.name == "nt":
+            import subprocess
+            subprocess.run(["cmd", "/c", "mklink", "/J", self.target, repo], check=True, capture_output=True)
+        else:
+            os.symlink(repo, self.target)
+        install.uninstall(data, [self.lib])
+        self.assertTrue(os.path.isdir(os.path.join(repo, "keep")))
+
 
 if __name__ == "__main__":
     unittest.main()

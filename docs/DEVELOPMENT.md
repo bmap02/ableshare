@@ -334,15 +334,14 @@ double-click; the device must be installed on the receiving PC. Where and by wha
 - Max for Live: Live's sections first (Live's own LFO, Shaper, DS Kick… are Max devices), then the Max for Live
   folder, by name only (`Wobble.amxd` matches a device named Wobble) — never by type, which is the empty template
 The browser is read one folder per tick, each logged before it is read (reading the whole browser in one tick crashed
-Live 12.1.0), at most 400 folders; results are cached until Live restarts. These rules follow lessons in SameSet's
-Remote Script (its empty-template bug, where Live keeps its Max devices); the code here is our own. The target track is selected for an
+Live 12.1.0), at most 400 folders; results are cached until Live restarts.
+The target track is selected for an
 instant (your selection is put back at once), the op waits up to ~5 s for the device to appear while other edits keep
 flowing, edits to that device wait for it, and the model claims it so it isn't echoed. It lands at the end of the
 chain unless Live has `move_device`. Without `create_midi_clip`, an Arrangement MIDI clip is created as an empty
 Session clip in a free slot, copied into the Arrangement and removed (needs one free slot on that track).
 The startup line `probe: …` says which way this Live will do each (`devices via insert_device|browser`,
-`arrangement clips via create_midi_clip|session copy`). Browser loading follows the approach used by SameSet,
-learned from reading its Remote Script; the code here is our own.
+`arrangement clips via create_midi_clip|session copy`).
 Confirmed in Live 12.1 with the test guest: a peer's track create/rename/delete, Auto Filter loaded through the browser
 without a crash, Session clip create/rename/delete, an Arrangement clip through the temporary Session clip (slot
 cleaned up), and (before 0.5.6) a peer's plug-in reported instead of added; local clip create, rename, notes and
@@ -358,7 +357,7 @@ differ until Phase 7 repairs drift. Still open: the test guest's `ids` lists IDs
 Moves (0.5.9): reordering devices on a track sends `device.move` with the track's whole device order (only when
 devices that were already there change order; adding or removing isn't a move), applied with `move_device`; the
 later reorder wins, and an unacknowledged local reorder holds off incoming ones. Live's API has no way to move a
-track (Live's own scripts have none; SameSet doesn't apply its `track.move` either), so a `track.move` is sent and
+track (Live's own scripts have none), so a `track.move` is sent and
 each receiver is told the order to drag the tracks into, and the author gets the usual "your sets now differ".
 A device dragged to another track is seen as deleted on one track and new on the other. If Live refuses part of a
 move (an audio effect can't go before a MIDI track's instrument), the rest is still applied, the author is told why, and
@@ -393,7 +392,7 @@ length meanwhile; the track is re-checked every tick while it records), then sen
 known clip being overdubbed is kept, not reported deleted. Dragging an Arrangement clip's **edge** keeps the same Live
 clip with a new start or end, so it is sent as delete + create — once, after the edges have been still for ~0.5 s
 (0.6.4: Live reports an edge drag ~10 times a second; one test drag sent 27 re-creates, all with the loop length
-instead of the timeline length). These follow lessons in SameSet's Remote Script
-(its recording guard, its tempo-rescaling flood with unwarped clips); the code here is our own. A clip setting a Live
+instead of the timeline length).
+A clip setting a Live
 version offers no listener for is logged once and not watched. Not yet: samples inside devices (Simpler, Drum Rack),
 warp markers, launch settings.

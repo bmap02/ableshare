@@ -4,6 +4,7 @@
     python -m companion host               host a session: prints an invite ticket, asks you to approve joiners
     python -m companion join <ticket>      join a host's session
     python -m companion install            put the Remote Script in Live's User Library (the exe does this itself)
+    python -m companion uninstall          remove the Remote Script and AbleShare's settings (the samples are kept)
     python -m companion gui                the Host/Join window (what AbleShare.exe opens when double-clicked)
 Options: --name NAME (shown to others), --relay default|disabled|https://your-relay
 """
@@ -169,7 +170,7 @@ def main():
     frozen = getattr(sys, "frozen", False)
     parser = argparse.ArgumentParser(prog="AbleShare" if frozen else "python -m companion",
                                      description="AbleShare companion")
-    parser.add_argument("mode", nargs="?", choices=("solo", "host", "join", "install", "gui"), default="solo")
+    parser.add_argument("mode", nargs="?", choices=("solo", "host", "join", "install", "uninstall", "gui"), default="solo")
     parser.add_argument("ticket", nargs="?", help="invite ticket (join)")
     parser.add_argument("--name")
     parser.add_argument("--relay", help="default, disabled, or https URL of your own relay")
@@ -177,6 +178,10 @@ def main():
     if args.mode == "gui" or (frozen and len(sys.argv) == 1):  # double-clicked exe: the window
         from . import gui
         return gui.main(run)
+    if args.mode == "uninstall":
+        for problem in install.uninstall(app_dir()):
+            print(problem, flush=True)
+        return
     if frozen or args.mode == "install":
         for message in install.install():
             print(message + "\n", flush=True)

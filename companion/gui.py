@@ -9,6 +9,7 @@ import asyncio
 import logging
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -16,9 +17,9 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import messagebox
 
-from . import config, install, net
+from . import VERSION, config, install, net, update
 from .activity import describe_ops
-from .live_link import log_file
+from .live_link import app_dir, log_file
 
 log = logging.getLogger("ableshare")
 
@@ -74,6 +75,7 @@ class App(object):
         self.q = queue.Queue()
         self.loop = self.task = self.thread = None
         self.mode = "host"
+        self.release = None  # the newer release found on GitHub
 
         self.root = tk.Tk()
         self.root.title("AbleShare")
@@ -99,6 +101,9 @@ class App(object):
         self._pick("host")
         for message in install.install():
             log.info("%s", message.replace("\n", " "))
+        if getattr(sys, "frozen", False):  # only the exe can replace itself
+            update.remove_old()
+            threading.Thread(target=lambda: self.q.put(("update", update.latest())), daemon=True).start()
         self.root.after(100, self._poll)
 
     def _dark_title_bar(self):
@@ -147,7 +152,20 @@ class App(object):
         tk.Label(title, text="AbleShare", bg=PANEL, fg=TEXT, font=(self.font["display"], 24)).pack(side="left")
         self._label(card, "Edit one Ableton Live set together", 10, DIM).pack(pady=(2, 18))
 
-        tabs = tk.Frame(card, bg=FIELD, padx=3, pady=3)
+        # a newer release on GitHub: shown when the check finds one (see _show_update)
+        self.update_panel = tk.Frame(card, bg=PANEL, padx=12, pady=10, highlightthickness=1, highlightbackground=ACCENT)
+        self._label(self.update_panel, "Update available", 10, ACCENT_HI, bold=True).pack(anchor="w")
+        self.update_text = self._label(self.update_panel, "", 9, DIM, wraplength=270, justify="left")
+        self.update_text.pack(anchor="w", pady=(2, 8))
+        row = tk.Frame(self.update_panel, bg=PANEL)
+        row.pack(fill="x")
+        self.update_yes = self._button(row, "Update", self.do_update, small=True)
+        self.update_yes.pack(side="left")
+        self.update_no = self._button(row, "Not now", self.skip_update, primary=False, small=True)
+        self.update_no.pack(side="left", padx=(6, 0))
+        self.version_warning = self._label(card, "", 9, GONE, wraplength=300, justify="left")
+
+        tabs = self.tabs_anchor = tk.Frame(card, bg=FIELD, padx=3, pady=3)
         tabs.pack(fill="x", pady=(0, 16))
         self.tab = {}
         for mode, text in (("host", "Host a session"), ("join", "Join a session")):
@@ -176,6 +194,15 @@ class App(object):
         self.hint = self._label(card, "Open your set in Live first, with AbleShare picked as a Control Surface.", 9, DIM,
                                 wraplength=300, justify="left")
         self.hint.pack(anchor="w")
+
+        footer = tk.Frame(card, bg=PANEL)
+        footer.pack(fill="x", pady=(14, 0))
+        self._label(footer, "v" + VERSION, 8, DIM).pack(side="left")
+        remove = self._label(footer, "Uninstall", 8, DIM, cursor="hand2")
+        remove.pack(side="right")
+        remove.bind("<Button-1>", lambda e: self.uninstall())
+        remove.bind("<Enter>", lambda e: remove.configure(fg=TEXT))
+        remove.bind("<Leave>", lambda e: remove.configure(fg=DIM))
         return view
 
     def _session_view(self):
@@ -311,6 +338,16 @@ class App(object):
                 elif kind == "ops":
                     for key, text in describe_ops(data):
                         self._feed(key, text)
+                elif kind == "update" and data:
+                    self.release = data
+                    self.update_text.configure(text="AbleShare %s is out. You have %s." % (data["version"], VERSION))
+                    self.update_panel.pack(fill="x", pady=(0, 16), before=self.tabs_anchor)
+                elif kind == "updated":
+                    if data is None:  # the new version is starting
+                        return self.quit()
+                    self.update_text.configure(text="The update didn't work: %s" % data, fg=BAD)
+                    self.update_yes.configure(text="Try again", state="normal")
+                    self.update_no.configure(state="normal")
                 elif kind == "stopped":
                     self._set_status("Stopped", BAD)
                     self.task = None
@@ -414,6 +451,57 @@ class App(object):
         self._show_people("")
         self.session_view.pack_forget()
         self.start_view.pack(fill="both", expand=True)
+
+    # ------------------------------------------------------------------ update and uninstall
+
+    def do_update(self):
+        self.update_yes.configure(text="Downloading...", state="disabled")
+        self.update_no.configure(state="disabled")
+        self.update_text.configure(fg=DIM)
+
+        def download():
+            try:
+                update.install_update(self.release)
+                self.q.put(("updated", None))
+            except Exception as e:
+                log.warning("update to %s failed: %s", self.release["version"], e)
+                self.q.put(("updated", str(e) or e.__class__.__name__))
+        threading.Thread(target=download, daemon=True).start()
+
+    def skip_update(self):
+        self.update_panel.pack_forget()
+        self.version_warning.configure(
+            text="You're staying on %s. Everyone in a session should run the same AbleShare version: with different "
+                 "versions, friends may not be able to join, and edits to the same set can be refused or applied "
+                 "differently." % VERSION)
+        self.version_warning.pack(fill="x", pady=(0, 14), before=self.tabs_anchor)
+
+    def uninstall(self):
+        if not messagebox.askyesno(
+                "Uninstall AbleShare?",
+                "This removes the AbleShare Remote Script from Live, your AbleShare settings and logs, and this app.\n\n"
+                "Samples friends sent you stay in Documents\\AbleShare\\Samples.\n\nClose Live first. Uninstall?",
+                parent=self.root):
+            return
+        self.stop()
+        logging.shutdown()  # companion.log is in the folder being removed
+        logging.getLogger().handlers.clear()
+        problems = install.uninstall(app_dir())
+        exe = sys.executable if getattr(sys, "frozen", False) else None
+        if exe and not problems:  # the exe can't delete itself while running: a hidden cmd does it once it has quit
+            subprocess.Popen('cmd /c ping -n 3 127.0.0.1 >nul & del /f /q "%s" "%s.old"' % (exe, exe),
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), close_fds=True)
+        if problems:
+            messagebox.showwarning("AbleShare", "Some of AbleShare couldn't be removed:\n\n" + "\n".join(problems),
+                                   parent=self.root)
+        else:
+            messagebox.showinfo("AbleShare", "AbleShare is uninstalled. In Live, set the Control Surface that used "
+                                             "AbleShare back to None.", parent=self.root)
+        self.root.destroy()
+
+    def quit(self):
+        self.stop()
+        self.root.destroy()
 
     def close(self):
         if self.task is not None and not messagebox.askyesno("Leave AbleShare?", "This ends the session. Quit?",

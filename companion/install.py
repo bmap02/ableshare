@@ -1,4 +1,4 @@
-"""Put the Remote Script where Live finds it: <User Library>\\Remote Scripts\\AbleShare.
+"""Put the Remote Script where Live finds it: <User Library>\\Remote Scripts\\AbleShare, and take it away again.
 
 The exe carries its own copy of the script and installs it on every start when it's missing or another version.
 A link (the developer setup: a junction to the repo) is never touched.
@@ -61,3 +61,19 @@ def install(libraries=None, source=SOURCE):
                         "Link, Tempo & MIDI > Control Surface (Input and Output: None)."
                         % ("Updated" if have else "Installed", wanted, target))
     return messages
+
+
+def uninstall(data_dir, libraries=None):
+    """Remove the Remote Script from each User Library and AbleShare's own settings, keys and logs (data_dir).
+    Samples friends sent (Documents\\AbleShare\\Samples) are kept: sets may use them. Returns what couldn't go."""
+    problems = []
+    targets = [os.path.join(library, "Remote Scripts", "AbleShare") for library in libraries or user_libraries()]
+    for target in targets + [data_dir]:
+        if os.path.islink(target) or getattr(os.path, "isjunction", lambda p: False)(target):
+            continue  # a developer's link to the repo: removing it would reach into the repo
+        if os.path.isdir(target):
+            try:
+                shutil.rmtree(target)
+            except OSError as e:
+                problems.append("Could not remove %s: %s" % (target, e))
+    return problems

@@ -14,8 +14,7 @@ Thumbs.db
 .DS_Store
 
 # Local notes (kept out of the repo)
-docs/sameset-notes.md
-docs/session-notes.md
+docs/*-notes.md
 
 # graphify knowledge graph (rebuilt locally)
 graphify-out/
