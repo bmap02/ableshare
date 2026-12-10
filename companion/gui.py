@@ -22,6 +22,7 @@ log = logging.getLogger("ableshare")
 # Midnight
 BG, PANEL, FIELD, LINE = "#0b0f1a", "#121829", "#1a2237", "#262f4a"
 TEXT, DIM, ACCENT, ACCENT_HI, GOOD, BAD = "#e7eaf3", "#8a93ab", "#6d5dfc", "#8577ff", "#3ecf8e", "#ff6b6b"
+GONE = "#ffa94d"  # someone left or a connection dropped
 FONT = "Segoe UI"
 
 
@@ -147,6 +148,8 @@ class App(object):
         self.log.pack(fill="both", expand=True)
         self.log.tag_configure("warn", foreground=BAD)
         self.log.tag_configure("good", foreground=GOOD)
+        self.log.tag_configure("gone", foreground=GONE)
+        self.log.tag_configure("highlight", foreground=ACCENT_HI, font=("Consolas", 9, "bold"))
         return view
 
     # ------------------------------------------------------------------ start view
@@ -235,6 +238,9 @@ class App(object):
         if "joined. In session" in line or "connected to the host" in line:
             self._set_status("Connected", GOOD)
         tag = "warn" if any(w in line for w in ("could not", "failed", "error", "refused", "gave up")) else \
+            "gone" if any(w in line for w in (" left", "disconnected", "went silent", "lost the connection",
+                                              "session ended", "stopped answering")) else \
+            "highlight" if "Live set: " in line or "in session: " in line else \
             "good" if any(w in line for w in ("joined", "connected", "received", "sent ")) else None
         self.log.configure(state="normal")
         self.log.insert("end", line + "\n", tag)

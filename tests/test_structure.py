@@ -494,6 +494,29 @@ class OldLive(SyncTest):
         self.assertIn("free Session slot", self.applier.issues[0]["error"])
 
 
+class GroupTracks(unittest.TestCase):
+    """A set with a group track (Live refuses to list a group's Arrangement clips): it must still be watched."""
+
+    def test_a_set_with_a_group_track_is_watched_and_edits_are_sent(self):
+        from AbleShare.watcher import Watcher
+        Live._pending.clear()
+        song = make_song()
+        group = Live.GroupTrack("Drums")
+        song.tracks = [group] + song.tracks
+        watcher = Watcher(song, lambda text: None, "test")
+        Live.deliver_listeners()
+        watcher.process(1.0)
+        watcher.outbox = []
+        self.assertEqual(watcher.model.tracks[0].kind, "group")
+        group.mute = True
+        song.tracks[1].mute = True
+        Live.deliver_listeners()
+        watcher.process(1.0)
+        ops = [(op["op"], op["track"], op["value"]) for op in watcher.outbox]
+        self.assertEqual(ops, [("track.set", watcher.model.tracks[0].id, True),
+                               ("track.set", watcher.model.tracks[1].id, True)])
+
+
 class TwoPeers(SessionTest):
 
     async def asyncSetUp(self):

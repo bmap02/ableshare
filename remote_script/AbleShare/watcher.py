@@ -106,7 +106,8 @@ class Watcher(object):
         listen(tid, track.mixer_device.volume, "value", self._marker(("mixer", tid, "volume")))
         listen(tid, track.mixer_device.panning, "value", self._marker(("mixer", tid, "pan")))
         listen(tid, track, "devices", self._structure_marker(tid))
-        listen(tid, track, "arrangement_clips", self._structure_marker(tid))
+        if entry.kind != "group":  # a group track has no Arrangement clips: Live raises if asked
+            listen(tid, track, "arrangement_clips", self._structure_marker(tid))
         for slot in track.clip_slots:
             listen(tid, slot, "has_clip", self._structure_marker(tid))
         for device in entry.devices:

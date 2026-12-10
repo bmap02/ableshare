@@ -369,7 +369,7 @@ class TrackEntry(object):
         for i, slot in enumerate(self.obj.clip_slots):
             if slot.has_clip:
                 entry_for(slot.clip, slots.get(str(i)), ("slot", i))
-        for i, clip in enumerate(self.obj.arrangement_clips):
+        for i, clip in enumerate(self.obj.arrangement_clips if self.kind != "group" else ()):  # Live refuses for groups
             saved = arr[i] if i < len(arr) and isinstance(arr[i], list) and len(arr[i]) == 2 else None
             matches = saved and isinstance(saved[1], (int, float)) and abs(saved[1] - clip.start_time) < START_TOLERANCE
             entry_for(clip, saved[0] if matches else None, ("arr", r(clip.start_time)), r(clip.end_time))

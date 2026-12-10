@@ -323,6 +323,28 @@ def old_live(song):
     song._insert = insert
 
 
+
+class GroupTrack(Track):
+    """A group track: like Live's, it refuses any question about Arrangement clips."""
+
+    def __init__(self, name="Group"):
+        Track.__init__(self, name, midi=False)
+        object.__setattr__(self, "is_foldable", True)
+        object.__setattr__(self, "_ready", True)
+
+    @property
+    def arrangement_clips(self):
+        if self.__dict__.get("_ready"):
+            raise RuntimeError("Main, Group and Return Tracks have no arrangement clips")
+        return []
+
+    @arrangement_clips.setter
+    def arrangement_clips(self, value):
+        pass
+
+    def add_arrangement_clips_listener(self, callback):
+        raise RuntimeError("Main, Group and Return Tracks have no arrangement clips")
+
 class Song(_Obj):
     _watched = ("tempo", "tracks")
 

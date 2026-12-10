@@ -19,6 +19,27 @@ MAX_LINE = 16 << 20  # one message; a duplicated track with big clips can be sev
 HELLO_SECONDS = 5.0
 SILENCE_SECONDS = 15.0  # the script pings every 5 s
 
+
+def live_set_name():
+    """The open set's name from Live's window title ("Esso VIP* - Ableton Live 12 Suite"); None if not found.
+    Live 12.1's API doesn't give the set's name or path to a script."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    user32, found = ctypes.windll.user32, []
+
+    def visit(hwnd, _):
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length and user32.IsWindowVisible(hwnd):
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            if " - Ableton Live " in buf.value:
+                found.append(buf.value)
+        return True
+    user32.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(visit), 0)
+    return found[0].rsplit(" - Ableton Live ", 1)[0].rstrip("*").strip() or None if found else None
+
 log = logging.getLogger("ableshare.live")
 
 
@@ -83,6 +104,9 @@ class LiveLink:
             self.writer = writer
             writer.write(encode({"type": "welcome", "proto": PROTO, "companion": VERSION}))
             log.info("Live connected (peer %s, script %s, Live %s)", hello.get("peer"), hello.get("script"), hello.get("live"))
+            name = live_set_name()
+            if name:
+                log.info("Live set: %s", name)
             self.on_connect(hello)
             while True:
                 line = await asyncio.wait_for(reader.readline(), SILENCE_SECONDS)
