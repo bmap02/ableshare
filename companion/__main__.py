@@ -4,7 +4,7 @@
     python -m companion host               host a session: prints an invite ticket, asks you to approve joiners
     python -m companion join <ticket>      join a host's session
     python -m companion install            put the Remote Script in Live's User Library (the exe does this itself)
-AbleShare.exe takes the same arguments; double-clicked, it asks whether to host or join.
+    python -m companion gui                the Host/Join window (what AbleShare.exe opens when double-clicked)
 Options: --name NAME (shown to others), --relay default|disabled|https://your-relay
 """
 
@@ -68,15 +68,15 @@ def log_live(msg):
             log.warning("Live could not apply %s: %s", json.dumps(issue.get("op")), issue.get("error"))
 
 
-async def run(args):
+async def run(args, approve=None, on_invite=None):
+    """approve/on_invite: the window's join prompt and invite display; without them, the terminal is used."""
     settings = config.load_config()
     if args.name:
         settings["name"] = args.name
     if args.relay:
         settings["relay"] = args.relay
     peer = config.peer_id()
-    loop = asyncio.get_running_loop()
-    console = Console(loop)
+    console = None if approve else Console(asyncio.get_running_loop())
 
     bridge = Bridge(None, peer)
 
@@ -95,7 +95,7 @@ async def run(args):
     await live.start()
     try:
         if args.mode == "host":
-            await host(settings, peer, console, bridge)
+            await host(settings, peer, approve or console.approve, bridge, on_invite)
         elif args.mode == "join":
             await join(settings, peer, args.ticket, bridge)
         else:
@@ -105,7 +105,7 @@ async def run(args):
         await live.stop()
 
 
-async def host(settings, peer, console, bridge):
+async def host(settings, peer, approve, bridge, on_invite=None):
     endpoint = await net.bind(settings, config.node_key())
     try:
         if settings["relay"] != "disabled":
@@ -113,7 +113,7 @@ async def host(settings, peer, console, bridge):
                 await asyncio.wait_for(endpoint.online(), 15)
             except asyncio.TimeoutError:
                 log.warning("no relay reachable yet: guests on other networks may not get through")
-        session = Host(peer, settings["name"], console.approve, bridge.from_session, Files())
+        session = Host(peer, settings["name"], approve, bridge.from_session, Files())
         bridge.session = session
         invite = net.ticket(endpoint)
         with open(os.path.join(app_dir(), "invite.txt"), "w", encoding="utf-8") as f:
@@ -121,6 +121,8 @@ async def host(settings, peer, console, bridge):
         print("\nHosting as %s (peer %s, node %s). Send this invite to a friend (also saved in %s):\n\n%s\n"
               % (settings["name"], peer, endpoint.id().fmt_short(), os.path.join(app_dir(), "invite.txt"), invite),
               flush=True)
+        if on_invite:
+            on_invite(invite)
         tasks = set()
         try:
             while True:
@@ -159,52 +161,24 @@ async def join(settings, peer, ticket, bridge):
         await endpoint.close()
 
 
-def ask(args):
-    """Double-clicked exe: no arguments, so ask what to do."""
-    print("AbleShare - edit one Ableton Live set together.\n")
-    while args.mode == "solo":
-        choice = input("Host a session (h) or join one (j)? ").strip().lower()
-        if choice.startswith("h"):
-            args.mode = "host"
-        elif choice.startswith("j"):
-            args.mode = "join"
-    if args.mode == "join":
-        while not args.ticket:
-            ticket = input("Paste the invite your friend sent you: ").strip()
-            if net.looks_like_ticket(ticket):
-                args.ticket = ticket
-            elif ticket:
-                print("That isn't an invite. It's the long line starting with \"endpoint\" that the host's window shows.")
-    default = config.load_config()["name"]
-    name = None
-    while name is None:
-        name = input("Type your name, as others will see it (Enter keeps %s): " % default).strip()
-        if net.looks_like_ticket(name) or len(name) > 40:
-            print("That looks like an invite, not a name. Names are up to 40 characters.")
-            name = None
-    if name and name != default:
-        config.save_name(name)  # the default next time
-    args.name = args.name or name or None
-
-
 def main():
     frozen = getattr(sys, "frozen", False)
     parser = argparse.ArgumentParser(prog="AbleShare" if frozen else "python -m companion",
                                      description="AbleShare companion")
-    parser.add_argument("mode", nargs="?", choices=("solo", "host", "join", "install"), default="solo")
+    parser.add_argument("mode", nargs="?", choices=("solo", "host", "join", "install", "gui"), default="solo")
     parser.add_argument("ticket", nargs="?", help="invite ticket (join)")
     parser.add_argument("--name")
     parser.add_argument("--relay", help="default, disabled, or https URL of your own relay")
     args = parser.parse_args()
-    clicked = frozen and len(sys.argv) == 1
+    if args.mode == "gui" or (frozen and len(sys.argv) == 1):  # double-clicked exe: the window
+        from . import gui
+        return gui.main(run)
     if frozen or args.mode == "install":
         for message in install.install():
             print(message + "\n", flush=True)
     if args.mode == "install":
         return
     try:
-        if clicked:
-            ask(args)
         if args.mode == "join" and not args.ticket:
             parser.error("join needs the invite ticket")
         os.makedirs(app_dir(), exist_ok=True)
@@ -219,9 +193,6 @@ def main():
         log.error("%s", e)
     except Exception:  # shown and logged, not left for after the window closes
         log.exception("AbleShare stopped because of an error")
-    finally:
-        if clicked:
-            input("\nAbleShare has stopped. Press Enter to close this window.")
 
 
 if __name__ == "__main__":

@@ -58,12 +58,12 @@ moving things, saving and reopening. Duplicated tracks get fresh IDs.
 1. Download **AbleShare.exe** from the [latest release](https://github.com/bmap02/ableshare/releases/latest).
    No Python needed. Windows may say "Windows protected your PC" because the exe isn't signed: click
    **More info → Run anyway**.
-2. Double-click it. The first time, it puts the Remote Script in Live's User Library (and updates it whenever a newer
-   exe runs). Then it asks whether to **host** or **join**.
+2. Double-click it. It puts the Remote Script in Live's User Library (and updates it whenever a newer exe runs),
+   then opens the AbleShare window: pick **Host a session** or **Join a session**, enter your name (and the invite to
+   join). The host gets a **Copy** button for the invite and a popup for each person who wants to join.
 3. Restart Live and pick **AbleShare** under **Settings → Link, Tempo & MIDI → Control Surface** (Input/Output: None).
 
-From a terminal it takes the same commands as below: `AbleShare.exe host`, `AbleShare.exe join <ticket>`,
-`AbleShare.exe install`.
+The terminal commands below (`host`, `join`, `install`) are for running from source.
 
 ### From source (developers)
 

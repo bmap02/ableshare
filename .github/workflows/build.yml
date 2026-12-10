@@ -29,7 +29,7 @@ jobs:
       - name: Check the exe installs the Remote Script
         run: |
           $env:APPDATA = "$env:RUNNER_TEMP\appdata"; $env:USERPROFILE = "$env:RUNNER_TEMP\home"
-          ./dist/AbleShare.exe install
+          Start-Process -Wait ./dist/AbleShare.exe -ArgumentList install  # a windowed exe: wait for it
           if (-not (Test-Path "$env:USERPROFILE\Documents\Ableton\User Library\Remote Scripts\AbleShare\surface.py")) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
