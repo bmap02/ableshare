@@ -41,6 +41,12 @@ SUMMARY_KEYS = ("op", "id", "track", "device", "clip", "class", "name", "prop", 
 log = logging.getLogger("ableshare.session")
 
 
+def clean_name(name):
+    """A person's name as shown to everyone: at most 40 characters, without the ", " and "(" that separate people
+    in the session list."""
+    return str(name or "?").replace(",", " ").replace("(", " ").replace(")", " ").strip()[:40] or "?"
+
+
 def summarize(issues):
     """Which op failed and why, without its notes or parameters; also cleans what a peer sent us."""
     out = []
@@ -159,7 +165,7 @@ class Host(object):
     """approve(info) -> awaitable bool; deliver(stamped ops) hands every stamped op to the local Live bridge."""
 
     def __init__(self, peer, name, approve, deliver, files=None):
-        self.peer, self.name, self.approve, self.deliver, self.files = peer, name, approve, deliver, files
+        self.peer, self.name, self.approve, self.deliver, self.files = peer, clean_name(name), approve, deliver, files
         self.seq = 0
         self.members = {}
         self.rejected = []  # rejections of the host's own edits: (reporter, issues)
@@ -317,7 +323,7 @@ class Host(object):
             join = None
         if not join or join.get("type") != "join":
             return self._refuse(chan, "expected a join message")
-        peer, name = join.get("peer"), str(join.get("name") or "?")[:40]
+        peer, name = join.get("peer"), clean_name(join.get("name"))
         if join.get("proto") != PROTO:
             return self._refuse(chan, "different AbleShare version (protocol %s, host speaks %d)" % (join.get("proto"), PROTO))
         if not isinstance(peer, str) or not rules_peer_ok(peer):

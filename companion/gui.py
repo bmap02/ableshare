@@ -32,6 +32,28 @@ FONTS = {"text": ("Segoe UI Variable Text", "Segoe UI"),
          "mono_semi": ("Cascadia Mono SemiBold", "Consolas")}
 
 
+def read_line(line):
+    """An activity line -> ("set", name) for the open set, ("people", roster) for who is in the session, or
+    (None, None). Only a message that starts with the marker counts, so a track named "in session: 2" doesn't."""
+    message = line.split("  ", 1)[-1]  # after "HH:MM:SS  "
+    if message.startswith("Live set: "):
+        return "set", message[len("Live set: "):]
+    for marker in ("in session: ", "joined. In session: "):
+        if message.startswith(marker):
+            return "people", message[len(marker):]
+    return None, None
+
+
+def parse_roster(roster, me):
+    """"bmap (kngm), Tester (u4qh)" (host first) -> [("bmap", ["host", "you"]), ("Tester", [])] when me is "kngm"."""
+    people = []
+    for i, entry in enumerate(p for p in roster.split(", ") if p):
+        name, _, peer = entry.rpartition(" (")
+        peer = peer.rstrip(")")
+        people.append((name or entry, [t for t, on in (("host", i == 0), ("you", peer == me)) if on]))
+    return people
+
+
 class ToQueue(logging.Handler):
     def __init__(self, q):
         logging.Handler.__init__(self)
@@ -169,9 +191,9 @@ class App(object):
         row.pack(fill="x", pady=(6, 0))
         self.invite_text = tk.Entry(row, bg=FIELD, fg=TEXT, readonlybackground=FIELD, relief="flat", font=(self.font["mono"], 9),
                                     highlightthickness=0, width=34)
-        self.invite_text.pack(side="left", fill="x", expand=True, ipady=7, padx=(0, 8))
-        self.copy = self._button(row, "Copy", self.copy_invite)
-        self.copy.pack(side="right")
+        self.invite_text.pack(side="left", fill="both", expand=True, ipady=7, padx=(0, 6))  # as tall as Copy
+        self.copy = self._button(row, "Copy", self.copy_invite, small=True)
+        self.copy.pack(side="right", fill="y")
 
         # the current session: the open set and who is in it (filled from the companion's log lines)
         self.session_box = tk.Frame(view, bg=PANEL, padx=12, pady=8, highlightthickness=1, highlightbackground=LINE)
@@ -189,8 +211,7 @@ class App(object):
         self._button(self.ask_panel, "Accept", lambda: self._answer(True), small=True).pack(side="right", padx=(0, 6))
         self.ask_name = self._label(self.ask_panel, "", 10, ACCENT_HI, bold=True)  # who is asking, highlighted
         self.ask_name.pack(side="left")
-        self.ask_text = self._label(self.ask_panel, " wants to join", 10)
-        self.ask_text.pack(side="left")
+        self._label(self.ask_panel, " wants to join", 10).pack(side="left")
         self.ask_more = self._label(self.ask_panel, "", 9, DIM)
         self.ask_more.pack(side="left", padx=(6, 0))
 
@@ -287,6 +308,8 @@ class App(object):
                     self.task = None
         except queue.Empty:
             pass
+        if self.asks and self.asks[0][1].done():  # timed out or the session stopped: don't leave it on screen
+            self._show_ask()
         self.root.after(100, self._poll)
 
     def _show_ask(self):
@@ -311,11 +334,12 @@ class App(object):
         self._show_ask()
 
     def _log(self, line):
-        if "Live set: " in line:
-            self.set_label.configure(text="Set: " + line.split("Live set: ", 1)[1])
+        kind, value = read_line(line)
+        if kind == "set":
+            self.set_label.configure(text="Set: " + value)
             self.set_label.pack(anchor="w", before=self.people_box, pady=(2, 0))
-        if "n session: " in line:  # "in session: Me (kngm), Tester (u4qh)", host first
-            self._show_people(line.split("n session: ", 1)[1])
+        elif kind == "people":
+            self._show_people(value)
         if "joined. In session" in line or "connected to the host" in line:
             self._set_status("Connected", GOOD)
         tag = "warn" if any(w in line for w in ("could not", "failed", "error", "refused", "gave up")) else \
@@ -331,16 +355,13 @@ class App(object):
     def _show_people(self, roster):
         for child in self.people_box.winfo_children():
             child.destroy()
-        for i, entry in enumerate(p for p in roster.split(", ") if p):
-            name, _, peer = entry.rpartition(" (")
-            peer = peer.rstrip(")")
-            tags = [t for t, on in (("host", i == 0), ("you", peer == self.me)) if on]
+        for name, tags in parse_roster(roster, self.me):
             row = tk.Frame(self.people_box, bg=PANEL)
             row.pack(anchor="w")
             dot = tk.Canvas(row, width=8, height=8, bg=PANEL, highlightthickness=0)
             dot.create_oval(0, 0, 7, 7, fill=GOOD, outline=GOOD)
             dot.pack(side="left", padx=(0, 6))
-            self._label(row, name or entry, 10, TEXT, bold=True).pack(side="left")
+            self._label(row, name, 10, TEXT, bold=True).pack(side="left")
             if tags:
                 self._label(row, "  " + ", ".join(tags), 9, DIM).pack(side="left")
 
