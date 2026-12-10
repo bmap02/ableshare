@@ -51,9 +51,16 @@ def app_dir():
 def log_file():
     """companion.log in AppData, kept to about 5 MB (one older file is kept beside it)."""
     from logging.handlers import RotatingFileHandler
+
+    class Rotating(RotatingFileHandler):
+        def doRollover(self):
+            try:
+                RotatingFileHandler.doRollover(self)
+            except PermissionError:  # another companion has the file open (Windows can't rename it): keep writing
+                pass
+
     os.makedirs(app_dir(), exist_ok=True)
-    return RotatingFileHandler(os.path.join(app_dir(), "companion.log"), maxBytes=5_000_000, backupCount=1,
-                               encoding="utf-8")
+    return Rotating(os.path.join(app_dir(), "companion.log"), maxBytes=5_000_000, backupCount=1, encoding="utf-8")
 
 
 def encode(msg):

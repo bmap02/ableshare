@@ -81,7 +81,7 @@ class Files(object):
         """Share a file that is on this PC: returns its {hash, name, size}. It is not copied."""
         path = os.path.abspath(path)
         st = os.stat(path)
-        key = (path, st.st_size, st.st_mtime_ns)
+        key = (path, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)  # a replaced file differs in one
         digest = self.hashed.get(key)
         if digest is None:  # moving or trimming a clip shares the same file again: don't re-read it
             digest = self.hashed[key] = await asyncio.to_thread(hash_file, path)

@@ -54,12 +54,16 @@ class EditFeed(unittest.TestCase):
     def test_a_moved_clip_is_one_line_not_a_delete_and_a_create(self):
         self.assertEqual(describe_ops([{"op": "clip.delete", "id": "a"},
                                        {"op": "clip.create", "id": "b", "track": "t", "name": "Kick"}]),
-                         [(("move", "Kick"), 'You moved "Kick"')])
+                         [(("move", "Kick"), 'You changed "Kick"')])
 
     def test_many_changes_at_once_become_one_summary(self):
         ops = [{"op": "clip.delete", "id": str(i)} for i in range(16)] + \
               [{"op": "clip.create", "id": "n%d" % i, "track": "t%d" % (i % 4), "name": "Kick"} for i in range(16)]
         self.assertEqual(describe_ops(ops), [(None, "You changed 16 clips on 4 tracks")])
+        gains = [{"op": "clip.set", "clip": "c%d" % i, "prop": "gain", "value": 0.5} for i in range(8)]
+        self.assertEqual(describe_ops(gains), [(None, "You changed 8 clips")])  # not "0 clips"
+        self.assertEqual(describe_ops([{"op": "song.set", "prop": "tempo", "value": "fast"}], "bmap"),
+                         [(("tempo",), "bmap changed the tempo")])
         mixed = ops + [{"op": "song.set", "prop": "tempo", "value": 120.0}]
         self.assertEqual(describe_ops(mixed), [(None, "You made 33 changes")])
 

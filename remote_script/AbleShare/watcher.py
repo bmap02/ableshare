@@ -294,7 +294,11 @@ class Watcher(object):
         if kind == "song":
             value = r(self.song.tempo)
             if value != model.tempo:
-                model.tempo, model.tempo_tick = value, model.tick
+                model.tempo = value
+                tempo = getattr(getattr(getattr(self.song, "master_track", None), "mixer_device", None), "song_tempo", None)
+                if tempo is not None and not user_driven(tempo):
+                    return None  # playing tempo automation: everyone's Live plays its own, and trims must still go out
+                model.tempo_tick = model.tick
                 return {"op": "song.set", "prop": "tempo", "value": value}
         elif kind == "track":
             entry, prop = model.tracks_by_id.get(key[1]), key[2]

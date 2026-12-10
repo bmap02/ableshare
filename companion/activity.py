@@ -15,11 +15,12 @@ def _describe(ops):
         tracks = {op["track"] for op in creates if op.get("track")}
         if len(clip_ops) == len(ops):
             where = " on %d track%s" % (len(tracks), "" if len(tracks) == 1 else "s") if tracks else ""
-            return [(None, "You changed %d clips%s" % (max(len(creates), len(deletes)), where))]
+            count = max(len(creates), len(deletes)) or len({op.get("clip") for op in clip_ops})  # clip.set/notes only
+            return [(None, "You changed %d clips%s" % (count, where))]
         return [(None, "You made %d changes" % len(ops))]
     if len(creates) == 1 and len(deletes) == 1 and len(ops) == 2:  # Live replaces a clip that is moved or trimmed
         name = creates[0].get("name") or "a clip"
-        return [(("move", name), 'You moved "%s"' % name)]
+        return [(("move", name), 'You changed "%s"' % name)]  # moved, trimmed or replaced: the delete has no name
     return [describe_op(op) for op in ops]
 
 
@@ -27,7 +28,10 @@ def describe_op(op):
     kind, prop, value = op.get("op"), op.get("prop"), op.get("value")
     name = op.get("name")
     if kind == "song.set":
-        return ("tempo",), "You changed the tempo to %g" % value if isinstance(value, (int, float)) else "tempo"
+        if prop != "tempo":
+            return None, "You changed the song's %s" % prop
+        return ("tempo",), ("You changed the tempo to %g" % value if isinstance(value, (int, float))
+                            else "You changed the tempo")
     if kind == "track.set":
         if prop == "mute":
             return None, "You %s a track" % ("muted" if value else "unmuted")

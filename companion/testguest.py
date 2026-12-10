@@ -188,6 +188,7 @@ class TestGuest(object):
         self.peer, self._print, self.clock = peer, out, clock
         self.last_key, self.count = None, 0  # the last edit line, so the same kind again updates it in place
         self.details = False  # "details on": the full op (IDs, file hashes for get) instead of the short line
+        self.rewrite = out is not print or sys.stdout.isatty()  # rewriting a line needs a terminal
         self.session = None   # Guest
         self.lseq = 0
         self.sent = {}        # lseq -> time sent, to report the round trip
@@ -208,7 +209,7 @@ class TestGuest(object):
         who = names.get(foreign[0].get("by")) or foreign[0].get("by") or "someone"
         for key, text in describe_ops(foreign, who):
             line = "%s  %s" % (time.strftime("%H:%M:%S"), text)
-            if key is not None and key == self.last_key:
+            if key is not None and key == self.last_key and self.rewrite:
                 self.count += 1
                 self._print("\x1b[1A\x1b[2K%s  (x%d)" % (line, self.count))  # rewrite the line above
             else:
@@ -369,6 +370,8 @@ async def run(args):
     peer = "".join(secrets.choice(ALPHABET) for _ in range(4))  # its own identity, so it can join from the host's PC
     endpoint = await net.bind(settings)  # fresh node key each run
     tester = TestGuest(peer)
+    for handler in logging.getLogger().handlers:  # a logged status line in between ends the line being counted
+        handler.addFilter(lambda record: setattr(tester, "last_key", None) or True)
     store = tempfile.mkdtemp(prefix="ableshare-testguest-")  # its own files, apart from the host's, gone at the end
     try:
         print("connecting...", flush=True)

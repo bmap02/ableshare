@@ -170,6 +170,18 @@ class ClipSettings(SyncTest):
         self.assertEqual(kinds(ops), ["clip.delete", "clip.create"])
         self.assertEqual(ops[1]["length"], 0.75)
 
+    def test_playing_tempo_automation_is_not_sent_and_does_not_hide_trims(self):
+        import types
+        hits = self.unwarped_hits()
+        tempo_param = types.SimpleNamespace(is_enabled=True, automation_state=1)  # 1: automation playing
+        object.__setattr__(self.song, "master_track",
+                           types.SimpleNamespace(mixer_device=types.SimpleNamespace(song_tempo=tempo_param)))
+        self.song.tempo = self.song.tempo + 3  # the automation moves the tempo...
+        self.assertEqual(self.ticks(2), [])    # ...which every Live plays itself
+        object.__setattr__(hits[0], "timeline", 0.75)  # a real trim right after
+        hits[0]._notify("end_time")
+        self.assertEqual(kinds(self.ticks(8)), ["clip.delete", "clip.create"])
+
     def test_a_peers_tempo_change_does_not_send_my_rescaled_unwarped_clips_back(self):
         hits = self.unwarped_hits()
         self.tick([{"op": "song.set", "prop": "tempo", "value": self.song.tempo * 2}])
