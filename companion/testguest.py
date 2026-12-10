@@ -370,8 +370,13 @@ async def run(args):
     peer = "".join(secrets.choice(ALPHABET) for _ in range(4))  # its own identity, so it can join from the host's PC
     endpoint = await net.bind(settings)  # fresh node key each run
     tester = TestGuest(peer)
-    for handler in logging.getLogger().handlers:  # a logged status line in between ends the line being counted
-        handler.addFilter(lambda record: setattr(tester, "last_key", None) or True)
+
+    def end_counted_line(record):  # a logged status line in between ends the line being counted
+        tester.last_key = None
+        return True
+    handlers = list(logging.getLogger().handlers)
+    for handler in handlers:
+        handler.addFilter(end_counted_line)
     store = tempfile.mkdtemp(prefix="ableshare-testguest-")  # its own files, apart from the host's, gone at the end
     try:
         print("connecting...", flush=True)
@@ -404,6 +409,8 @@ async def run(args):
             chan.close("bye")
             session.cancel()
     finally:
+        for handler in handlers:
+            handler.removeFilter(end_counted_line)
         await endpoint.close()
         shutil.rmtree(store, ignore_errors=True)
 

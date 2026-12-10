@@ -9,6 +9,7 @@ import asyncio
 import hmac
 import json
 import logging
+import logging.handlers
 import os
 import secrets
 
@@ -48,17 +49,18 @@ def app_dir():
     return os.path.join(base, "AbleShare")
 
 
+class Rotating(logging.handlers.RotatingFileHandler):
+    def doRollover(self):
+        try:
+            super().doRollover()
+        except PermissionError:  # another companion has the file open (Windows can't rename it): keep writing
+            self.maxBytes = 0    # and stop retrying until the next start
+            if self.stream is None:
+                self.stream = self._open()
+
+
 def log_file():
     """companion.log in AppData, kept to about 5 MB (one older file is kept beside it)."""
-    from logging.handlers import RotatingFileHandler
-
-    class Rotating(RotatingFileHandler):
-        def doRollover(self):
-            try:
-                RotatingFileHandler.doRollover(self)
-            except PermissionError:  # another companion has the file open (Windows can't rename it): keep writing
-                pass
-
     os.makedirs(app_dir(), exist_ok=True)
     return Rotating(os.path.join(app_dir(), "companion.log"), maxBytes=5_000_000, backupCount=1, encoding="utf-8")
 

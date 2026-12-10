@@ -15,7 +15,8 @@ def _describe(ops):
         tracks = {op["track"] for op in creates if op.get("track")}
         if len(clip_ops) == len(ops):
             where = " on %d track%s" % (len(tracks), "" if len(tracks) == 1 else "s") if tracks else ""
-            count = max(len(creates), len(deletes)) or len({op.get("clip") for op in clip_ops})  # clip.set/notes only
+            edited = {op.get("clip") for op in clip_ops if op["op"] not in ("clip.create", "clip.delete")}
+            count = max(len(creates), len(deletes)) + len(edited - {op.get("id") for op in creates})
             return [(None, "You changed %d clips%s" % (count, where))]
         return [(None, "You made %d changes" % len(ops))]
     if len(creates) == 1 and len(deletes) == 1 and len(ops) == 2:  # Live replaces a clip that is moved or trimmed
