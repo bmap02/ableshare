@@ -73,6 +73,9 @@ class Watcher(object):
         self.dirty = {}         # ordered set of value keys to re-read
         self.structure = set()  # "song" or a track id whose tracks/devices/clips changed
         self.settling = {}      # track id -> ticks until an Arrangement clip edge being dragged counts as done
+        self.busy = set()       # track ids the applier is building a clip on over several ticks: read them after
+        # shortcut: a peer's structural op applied to a busy track in those ~0.7 s still rebuilds it and would report
+        # the temporary clip; hold such ops back if that is ever seen
         self.outbox = []        # ops for the companion
         self.lseq = 0           # number of my last op; the companion reports back how far the host has stamped
         self.acked = 0
@@ -156,10 +159,10 @@ class Watcher(object):
 
     def flush_structure(self, tid):
         """Read this track's structure now if it changed (a peer's reorder is about to be applied over it)."""
-        if "song" in self.structure:
+        if "song" in self.structure and not self.busy:
             self.structure = set()
             self.rebuild_song()  # covers every track
-        elif tid in self.structure:
+        elif tid in self.structure and tid not in self.busy:
             self.structure.discard(tid)
             self.rebuild_track(tid)
 
@@ -204,12 +207,17 @@ class Watcher(object):
     def _rebuild_structure(self):
         if not self.structure:
             return
+        if "song" in self.structure and self.busy:
+            return  # a song rebuild covers the busy tracks too: wait until they're done
         changed, self.structure = self.structure, set()
         if "song" in changed:
             self.rebuild_song()  # covers every track
             return
         for tid in changed:
-            self.rebuild_track(tid)
+            if tid in self.busy:
+                self.structure.add(tid)
+            else:
+                self.rebuild_track(tid)
 
     def _report(self, changes):
         """Local structural edits -> ops. A new track is sent with its devices and clips."""

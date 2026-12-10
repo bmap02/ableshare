@@ -258,7 +258,7 @@ Ops:
 | 3 | Stable IDs surviving reordering, save and reload; peer-prefixed IDs | ✅ built, tested in Live |
 | 4 | Two PCs syncing: host sequencer, conflict rules, iroh, join approval | ✅ built, tested in Live with the test guest; cross-network test pending |
 | 5 | Structural ops: create/delete/rename tracks, devices and clips | ✅ built, tested in Live with the test guest |
-| 6 | Samples and files: file transfer (done), audio clips (built), joining with the set and samples, plug-in presets | 🔶 file transfer tested in use (a 2.5 MB sample went friend → host → friend, 0.8 s per leg on one PC); audio clips pass offline tests, Live test pending |
+| 6 | Samples and files: file transfer (done), audio clips (built), joining with the set and samples, plug-in presets | 🔶 file transfer tested in use (a 2.5 MB sample went friend → host → friend, 0.8 s per leg on one PC); audio clips, clip settings, recording and edge drags tested in Live with the test guest; joining and plug-in presets to do |
 | 7 | Drift repair: per-track hashes, host resends a track on mismatch | ⏳ |
 | 8 | Per-user undo with inverse ops | ⏳ |
 | 9 | UI (host/join, approve, roster, direct/relay + ping, chat) and one-click installer | ⏳ |

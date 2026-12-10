@@ -32,7 +32,7 @@ START_TOLERANCE = 1e-3   # Live keeps clip start times to limited precision
 PARK = "park"            # a multi-tick op yields this while it waits: the ops behind it keep flowing
 MAX_CLIP_BEATS = 100000.0
 FILE_TICKS = 6000        # how long (~10 min) a peer's audio clip waits for its file to arrive on this PC
-LENGTH_TOLERANCE = 1e-3  # beats
+SETTLE_TICKS = 5         # ~0.5 s for Live to finish with a new audio clip before its temporary source is deleted
 
 
 class Unsupported(Bad):
@@ -515,42 +515,51 @@ class Applier(object):
         else:
             raise Unsupported("%s did not arrive in time, so this audio clip was not added" % name)
         track = self.model.track(op.get("track"))  # it may have been deleted while we waited
-        if slot:
-            slots = list(track.obj.clip_slots)
-            free = [i for i in range(max(0, place[1]), len(slots)) if not slots[i].has_clip]
-            if not free:
-                raise Bad("no free clip slot from %d down on %s" % (place[1], track.id))
-            call(slots[free[0]], "create_audio_clip", path)
-            obj = slots[free[0]].clip
-        else:
-            obj = self._arrangement_audio_clip(track, path, start, length, props)
-        set_clip_props(obj, props)
-        clip_name = text(op.get("name", ""))
-        if clip_name:
-            obj.name = clip_name
+        self.watcher.busy.add(track.id)  # the watcher must not report the half-built clips as my edits
+        try:
+            if slot:
+                slots = list(track.obj.clip_slots)
+                free = [i for i in range(max(0, place[1]), len(slots)) if not slots[i].has_clip]
+                if not free:
+                    raise Bad("no free clip slot from %d down on %s" % (place[1], track.id))
+                call(slots[free[0]], "create_audio_clip", path)
+                obj = slots[free[0]].clip
+            else:
+                obj = yield from self._arrangement_audio_clip(track, path, start, length, props)
+            set_clip_props(obj, props)
+            clip_name = text(op.get("name", ""))
+            if clip_name:
+                obj.name = clip_name
+            yield PARK  # Live applies some settings (warping) a tick later: read them settled, or they'd echo back
+        finally:
+            self.watcher.busy.discard(track.id)
         self.watcher.rebuild_track(track.id, expect=[(obj, cid, None)])
 
     def _arrangement_audio_clip(self, track, path, start, length, props):
         """An Arrangement audio clip `length` beats long on the timeline. Live makes one from a file as long as the
-        file, and neither loop nor markers change that later. So when that's wrong, a temporary Session clip that
-        loops over exactly `length` beats is copied into the Arrangement (the copy is as long as the loop) and
-        removed; the peer's real loop and markers are set on the copy afterwards (they don't change its length)."""
-        call(track.obj, "create_audio_clip", path, start)
-        obj = self._arrangement_clip_at(track, start)
-        if props.get("warping") is False or abs((obj.end_time - obj.start_time) - length) <= LENGTH_TOLERANCE:
-            return obj  # right already, or unwarped (its length follows the file in seconds, not beats)
+        file, and neither loop nor markers change that later. So a temporary Session clip that loops over exactly
+        `length` beats is copied into the Arrangement (the copy is as long as the loop) and removed; the peer's real
+        loop and markers are set on the copy afterwards (they don't change its length). Each step gets its own
+        ticks: Live 12.1 crashed when an audio clip was deleted in the tick it was made."""
         temp = next((s for s in track.obj.clip_slots if not s.has_clip), None)
-        if temp is None or not callable(getattr(track.obj, "duplicate_clip_to_arrangement", None)):
-            return obj  # shortcut: no free Session slot on the track, so it stays file length; drift repair can fix it
-        track.obj.delete_clip(obj)
+        if props.get("warping") is False or temp is None or \
+                not callable(getattr(track.obj, "duplicate_clip_to_arrangement", None)):
+            # unwarped: its length follows the file in seconds, not beats. shortcut: with no free Session slot a
+            # warped clip stays file length; drift repair can fix it
+            call(track.obj, "create_audio_clip", path, start)
+            return self._arrangement_clip_at(track, start)
         temp.create_audio_clip(path)
         try:
+            yield PARK
             clip = temp.clip
             clip.warping, clip.looping, clip.loop_start, clip.start_marker = True, True, 0.0, 0.0
             clip.loop_end = length
             track.obj.duplicate_clip_to_arrangement(clip, start)
+            for _ in range(SETTLE_TICKS):
+                yield PARK
         finally:
-            temp.delete_clip()
+            if temp.has_clip:
+                temp.delete_clip()
         return self._arrangement_clip_at(track, start)
 
     @staticmethod

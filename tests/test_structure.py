@@ -38,6 +38,31 @@ class ClipSettings(SyncTest):
         self.tick()
         return slot.clip, self.watcher.model.tracks[-1].clips[0].id
 
+    def test_a_peers_warped_arrangement_audio_clip_is_built_over_ticks_never_deleting_a_clip_made_that_tick(self):
+        _, _ = self.audio_clip()  # an audio track with a clip in slot 0; slot 1 is free for the temporary clip
+        track, tid = self.song.tracks[-1], self.watcher.model.tracks[-1].id
+        path = track.clip_slots[0].clip.file_path
+        seen = set()  # clips that existed at the end of the last tick: Live 12.1 crashed deleting any other
+
+        def guarded(delete, current):
+            def wrapped(*args):
+                self.assertIn(id(args[0] if args else current()), seen, "deleted in the tick it was made")
+                delete(*args)
+            return wrapped
+        object.__setattr__(track, "delete_clip", guarded(track.delete_clip, None))
+        for slot in track.clip_slots:
+            object.__setattr__(slot, "delete_clip", guarded(slot.delete_clip, lambda s=slot: s.clip))
+        op = {"op": "clip.create", "id": "peer.a1", "track": tid, "place": ["arr", 8.0], "length": 16.0,
+              "name": "Loop", "kind": "audio", "file": path, "props": {}}
+        for n in range(12):
+            self.assertEqual(self.tick([op] if n == 0 else None), [])  # the temporary clip is never reported
+            seen = {id(c) for c in track.arrangement_clips} | {id(s.clip) for s in track.clip_slots if s.has_clip}
+        self.assertEqual(self.applier.issues, [])
+        [clip] = track.arrangement_clips
+        self.assertEqual((clip.start_time, clip.end_time, clip.name), (8.0, 24.0, "Loop"))
+        self.assertEqual(sum(s.has_clip for s in track.clip_slots), 1)  # the temporary clip is gone
+        self.assertIs(self.watcher.model.clips_by_id["peer.a1"].obj, clip)
+
     def test_a_loop_change_in_live_is_sent(self):
         self.clip.loop_end = 8.0
         self.clip.looping = True
