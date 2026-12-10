@@ -32,6 +32,7 @@ class Bridge(object):
         self.lost = 0            # ops from others that arrived while Live was away
         self.outgoing = []       # batches waiting for their files to be shared, sent in order
         self.worker = None
+        self.held = None         # while this Live doesn't have the host's set open: others' edits wait here
 
     def live_connected(self, hello):
         self.sent = {}           # acknowledgements for an earlier Live connection mean nothing to this one
@@ -48,7 +49,7 @@ class Bridge(object):
             out.append(dict(op, lseq=self.cseq))
         if not out:
             return
-        if self.session is None:
+        if self.session is None or self.held is not None:  # alone, or a set that isn't the session's: not sent
             self.live.send({"type": "ops", "ops": [], "acked": self.sent.pop(out[-1]["lseq"])})
             self.sent.clear()
         elif self.outgoing or any(carries_file(op) for op in out):
@@ -96,7 +97,23 @@ class Bridge(object):
         if others and self.session is not None:
             self.session.report(others)
 
+    def hold(self):
+        """Keep others' edits until release(): this Live has another set open (the host's is on its way)."""
+        if self.held is None:
+            self.held = []
+
+    def release(self, after=None):
+        """Apply the kept edits, only those the host stamped after `after` (its set file already has the rest)."""
+        held, self.held = self.held or [], None
+        if after is not None:
+            held = [op for op in held if isinstance(op.get("seq"), int) and op["seq"] > after]
+        if held:
+            self.from_session(held)
+
     def from_session(self, stamped):
+        if self.held is not None:
+            self.held.extend(op for op in stamped if op.get("by") != self.peer)
+            return
         acked, foreign = None, []
         for op in stamped:
             if op.get("by") == self.peer:

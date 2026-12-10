@@ -77,6 +77,7 @@ class LiveLink:
         self.session_path = session_path or os.path.join(app_dir(), "session.json")
         self.token = secrets.token_hex(32)
         self.server = self.port = self.writer = None
+        self.hello = None  # the connected Live's hello: its script version and the open set's track IDs
         self.rejected = 0
 
     async def start(self):
@@ -118,7 +119,7 @@ class LiveLink:
             hello = await self._hello(reader, writer)
             if hello is None:
                 return
-            self.writer = writer
+            self.writer, self.hello = writer, hello
             writer.write(encode({"type": "welcome", "proto": PROTO, "companion": VERSION}))
             log.info("Live connected (peer %s, script %s, Live %s)", hello.get("peer"), hello.get("script"), hello.get("live"))
             if hello.get("watching") is False:
@@ -146,7 +147,7 @@ class LiveLink:
             log.info("Live connection dropped: %s", e)
         finally:
             if self.writer is writer:
-                self.writer = None
+                self.writer = self.hello = None
                 log.info("Live disconnected")
             writer.close()
 

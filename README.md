@@ -83,9 +83,9 @@ That's it for every set from now on. When you start a session, AbleShare shows `
 
 ## Before every session
 
-- **Everyone opens the same set.** AbleShare recognises tracks by IDs saved inside the set, so friends need a copy of
-  the host's set, not their own version. Host: **File → Collect All and Save**, zip the project folder, send it.
-  Friends: unzip it and open the `.als`. (A later version will send the set automatically.)
+- **Everyone opens the same set.** AbleShare recognises tracks by IDs saved inside the set, so friends need the host's
+  set, not their own version. When a friend joins without it, AbleShare offers to download it: the friend picks a
+  folder, the host is asked to save (`Ctrl+S`), and the set arrives with its samples and opens in Live.
 - **Only change the set while you're connected**, or the copies drift apart.
 - **Save now and then** (`Ctrl+S`) on every PC.
 - **Everyone runs the same AbleShare version.** When a newer one is on GitHub, AbleShare offers to update itself when
@@ -101,6 +101,7 @@ AbleShare's settings and logs, and the exe; received samples stay in `Documents\
 | AbleShare isn't in Live's Control Surface list | Quit and reopen Live. Check **Settings → Library** for where your User Library is: AbleShare installs there. |
 | AbleShare never says `Live connected` | Check AbleShare is picked as a Control Surface, and the set is open. |
 | A friend can't connect | Send the invite from the current session (it changes each time you host). Allow AbleShare through the firewall if Windows asks. |
+| A downloaded set opens with missing samples | In Live, locate one of them in the set's `Samples` folder (Live's File Manager, or hot-swap the sample): Live then finds the rest. |
 | An edit didn't arrive | The window's Activity shows why, e.g. a plug-in your friend doesn't have. Make sure you both opened the same set. |
 | Something else | Live's log: `%APPDATA%\Ableton\Live 12.x\Preferences\Log.txt` (lines with `AbleShare:`) and `%APPDATA%\AbleShare\companion.log`. |
 
@@ -113,7 +114,7 @@ Received samples are saved in `Documents\AbleShare\Samples`; **Collect All and S
 | 1–3 | Live link, watching edits without echoes, IDs that survive saving | ✅ tested in Live |
 | 4 | Two PCs: host, invites, approval, conflict rules | ✅ tested with a friend across networks |
 | 5 | Adding, removing, renaming and moving tracks, devices and clips | ✅ tested in Live |
-| 6 | Samples and audio clips ✅ · sending the set when someone joins, plug-in presets ⏳ | 🔶 in progress |
+| 6 | Samples and audio clips ✅ · sending the set when someone joins ✅ · plug-in presets ⏳ | 🔶 in progress |
 | 7 | Repairing sets that drift apart | ⏳ |
 | 8 | Undo that only undoes your own edits | ⏳ |
 | 9 | App window and installer ✅ · who's online, chat ⏳ | 🔶 in progress |

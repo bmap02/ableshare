@@ -3,7 +3,10 @@ sequence number and relays it to everyone (the author too, as its acknowledgemen
 
 Messages (one JSON object per line):
   guest -> host   {"type":"join","proto":1,"peer":"kngm","name":"Bob"}
-  host  -> guest  {"type":"welcome","seq":100,"host":{"peer":..,"name":..},"peers":[..]}  or  {"type":"refused","reason":..}
+  host  -> guest  {"type":"welcome","seq":100,"host":{"peer":..,"name":..},"peers":[..],"set":{"name":..,"tracks":[..]}}
+                  or  {"type":"refused","reason":..}     (set: the host's open set, so a guest can tell if it has it)
+  guest -> host   {"type":"set.request"}   answered by {"type":"set","after":seq,"name":..,"als":{file},"files":[..]}
+                  or {"type":"noset","reason":..}   (after: the host's last seq when it saved; files are fetched by hash)
   guest -> host   {"type":"submit","ops":[{..op..,"lseq":13}]}
   host  -> all    {"type":"ops","ops":[{..op..,"lseq":13,"by":"kngm","seq":101}]}
   host  -> all    {"type":"roster","peers":[{"peer":..,"name":..}]}
@@ -36,6 +39,7 @@ RATE = 500.0               # ops per second per peer, with bursts up to RATE * 4
 MAX_ISSUES = 50            # per rejected message
 MAX_HAVE = 1000            # files announced in one message
 FETCH_SECONDS = 600.0      # how long to wait for a file (a big sample over a relay can take minutes)
+SET_SECONDS = 1800.0       # how long a guest waits for the host to save and pack its set
 SUMMARY_KEYS = ("op", "id", "track", "device", "clip", "class", "name", "prop", "by", "seq")
 
 log = logging.getLogger("ableshare.session")
@@ -164,8 +168,12 @@ class Member(object):
 class Host(object):
     """approve(info) -> awaitable bool; deliver(stamped ops) hands every stamped op to the local Live bridge."""
 
-    def __init__(self, peer, name, approve, deliver, files=None):
+    def __init__(self, peer, name, approve, deliver, files=None, set_info=None, provide_set=None):
+        """set_info() -> {"name", "tracks"} of the host's open set or None; provide_set(guest name, saved) -> awaitable
+        set manifest or a reason string (saved() is called when the set file is final, and returns the seq then)."""
         self.peer, self.name, self.approve, self.deliver, self.files = peer, clean_name(name), approve, deliver, files
+        self.set_info, self.provide_set = set_info, provide_set
+        self.packing = None  # the set being packed: one save prompt serves every guest asking meanwhile
         self.seq = 0
         self.members = {}
         self.rejected = []  # rejections of the host's own edits: (reporter, issues)
@@ -298,6 +306,8 @@ class Host(object):
                         asyncio.ensure_future(self._serve_get(member, msg["hash"]))
                 elif kind == "nofile":
                     self.owners.get(msg.get("hash"), set()).discard(member.peer)
+                elif kind == "set.request" and member.limit.take(1):
+                    asyncio.ensure_future(self._send_set(member))
                 elif kind == "ping":
                     chan.send({"type": "pong", "t": msg.get("t")})
                     if member is not None and chan.route() != member.route:
@@ -343,10 +353,36 @@ class Host(object):
         member = Member(peer, name, chan)
         self.members[peer] = member
         chan.send({"type": "welcome", "seq": self.seq, "host": {"peer": self.peer, "name": self.name},
-                   "peers": self.roster()})
+                   "peers": self.roster(), "set": self.set_info() if self.set_info else None})
         log.info("%s (%s, node %s) joined", name, peer, chan.remote)
         self._broadcast_roster()
         return member
+
+    async def _send_set(self, member):
+        """Pack the host's set (asking the host to save it first) and send the list of its files to this guest."""
+        if self.provide_set is None:
+            return member.chan.send({"type": "noset", "reason": "the host can't send its set"})
+        if self.packing is None or self.packing.done():
+            self.packing = asyncio.ensure_future(self._pack(member.name))
+        try:
+            result = await asyncio.shield(self.packing)
+        except Exception as e:
+            log.warning("could not send the set to %s: %s", member.name, e)
+            result = str(e)
+        if isinstance(result, dict):
+            log.info("sending the set %s to %s (%d files)", result.get("name"), member.name, len(result["files"]) + 1)
+            member.chan.send(dict(result, type="set"))
+        else:
+            member.chan.send({"type": "noset", "reason": result or "the host didn't send its set"})
+
+    async def _pack(self, guest_name):
+        saved = {}
+
+        def mark():
+            saved["seq"] = self.seq
+            return self.seq
+        result = await self.provide_set(guest_name, mark)
+        return dict(result, after=saved.get("seq", self.seq)) if isinstance(result, dict) else result
 
     def _refuse(self, chan, reason):
         log.info("refused %s: %s", chan.remote, reason)
@@ -383,6 +419,8 @@ class Guest(object):
         self.ended = None   # reason the session ended
         self.rtt = None
         self.rejected = []  # rejections of our edits: (reporter, issues)
+        self.host_set = None  # {"name", "tracks"} of the host's open set, from its welcome
+        self.set_reply = None  # future for the host's answer to set.request
 
     async def join(self, timeout=APPROVE_SECONDS + JOIN_SECONDS):
         """Ask to join; returns None when welcomed, else the reason we weren't."""
@@ -398,7 +436,18 @@ class Guest(object):
         if reply.get("type") != "welcome":
             return "unexpected reply from the host"
         self.roster = reply.get("peers") or []
+        self.host_set = reply.get("set") if isinstance(reply.get("set"), dict) else None
         return None
+
+    async def request_set(self, timeout=SET_SECONDS):
+        """Ask the host for its set: the manifest {"name", "after", "als", "files"}, or the reason it didn't come.
+        Needs run() to be running (it receives the answer)."""
+        self.set_reply = asyncio.get_running_loop().create_future()
+        self.chan.send({"type": "set.request"})
+        try:
+            return await asyncio.wait_for(asyncio.shield(self.set_reply), timeout)
+        except asyncio.TimeoutError:
+            return "the host didn't send its set in time"
 
     def submit(self, ops):
         return self.chan.send({"type": "submit", "ops": ops})
@@ -460,6 +509,9 @@ class Guest(object):
                         self.chan.send({"type": "nofile", "hash": msg["hash"]})
                 elif kind == "nofile":
                     log.info("nobody has shared file %s yet: it comes when someone does", str(msg.get("hash"))[:16])
+                elif kind in ("set", "noset") and self.set_reply is not None and not self.set_reply.done():
+                    self.set_reply.set_result(msg if kind == "set" and isinstance(msg.get("als"), dict) and
+                                              isinstance(msg.get("files"), list) else str(msg.get("reason"))[:200])
                 elif kind == "roster":
                     self.roster = msg.get("peers") or []
                     log.info("in session: %s", ", ".join("%s (%s)" % (p.get("name"), p.get("peer")) for p in self.roster))
@@ -480,6 +532,8 @@ class Guest(object):
             pinger.cancel()
             receiver.cancel()
             self.chan.close("bye")
+            if self.set_reply is not None and not self.set_reply.done():
+                self.set_reply.set_result(self.ended or "the session ended")
         return self.ended
 
     async def _ping_loop(self):

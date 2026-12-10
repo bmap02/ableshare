@@ -17,12 +17,14 @@ import os
 import sys
 import threading
 
-from . import config, net
+from . import config, liveset, net
 from . import install
 from .bridge import Bridge
 from .files import Files
-from .live_link import LiveLink, app_dir, log_file
+from .live_link import LiveLink, app_dir, live_set_name, log_file
 from .session import Guest, Host
+
+OPEN_SET_SECONDS = 600.0  # how long to wait for Live to open a downloaded set (Live may ask to save the old one)
 
 log = logging.getLogger("ableshare")
 ops_log = logging.getLogger("ableshare.ops")
@@ -70,9 +72,9 @@ def log_live(msg):
             log.warning("Live could not apply %s: %s", json.dumps(issue.get("op")), issue.get("error"))
 
 
-async def run(args, approve=None, on_invite=None, on_ops=None):
+async def run(args, approve=None, on_invite=None, on_ops=None, ui=None):
     """approve/on_invite/on_ops: the window's join prompt, invite display and edit summary; without them, the
-    terminal is used."""
+    terminal is used. ui: the window's prompts for sending the set (ask(kind, info) -> future, notify(kind, info))."""
     settings = config.load_config()
     if args.name:
         settings["name"] = args.name
@@ -100,9 +102,9 @@ async def run(args, approve=None, on_invite=None, on_ops=None):
     await live.start()
     try:
         if args.mode == "host":
-            await host(settings, peer, approve or console.approve, bridge, on_invite)
+            await host(settings, peer, approve or console.approve, bridge, on_invite, live, ui)
         elif args.mode == "join":
-            await join(settings, peer, args.ticket, bridge)
+            await join(settings, peer, args.ticket, bridge, live, ui)
         else:
             console.on_json = lambda ops: live.send({"type": "ops", "ops": ops}) or log.warning("Live is not connected")
             await asyncio.Event().wait()
@@ -110,7 +112,48 @@ async def run(args, approve=None, on_invite=None, on_ops=None):
         await live.stop()
 
 
-async def host(settings, peer, approve, bridge, on_invite=None):
+def open_set(live):
+    """{"name", "tracks"} of the set open in this Live, or None when Live isn't connected."""
+    if live.hello is None:
+        return None
+    return {"name": live_set_name(), "tracks": live.hello.get("tracks") or []}
+
+
+def file_time(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
+
+async def provide_set(live, share, ui, guest_name, saved):
+    """The host's side of sending its set: find the .als, have the host save it, then pack it."""
+    name = live_set_name()
+    path = liveset.find_set(name) or config.known_set(name)
+    if path is None and ui is not None:
+        path = await ui.ask("pick_set", {"guest": guest_name, "name": name})
+    if not path or not os.path.isfile(path):
+        return "the host couldn't find its set file"
+    if name:
+        config.remember_set(name, path)
+    if ui is not None:  # only the saved file can be sent: ask the host to save, and send it when the file changes
+        before = file_time(path)
+        choice = ui.ask("save", {"guest": guest_name, "name": name or os.path.basename(path)})
+        while not choice.done() and file_time(path) == before:
+            await asyncio.sleep(0.5)
+        saved()  # edits from here on are sent to the guest as edits, not in the file
+        if not choice.done():
+            choice.set_result("saved")
+            await asyncio.sleep(1.0)  # let Live finish writing
+        if choice.result() == "cancel":
+            return "the host didn't send its set"
+    else:
+        saved()
+    log.info("packing %s for %s...", os.path.basename(path), guest_name)
+    return await liveset.pack(path, share)
+
+
+async def host(settings, peer, approve, bridge, on_invite=None, live=None, ui=None):
     endpoint = await net.bind(settings, config.node_key())
     try:
         if settings["relay"] != "disabled":
@@ -118,7 +161,9 @@ async def host(settings, peer, approve, bridge, on_invite=None):
                 await asyncio.wait_for(endpoint.online(), 15)
             except asyncio.TimeoutError:
                 log.warning("no relay reachable yet: guests on other networks may not get through")
-        session = Host(peer, settings["name"], approve, bridge.from_session, Files())
+        session = Host(peer, settings["name"], approve, bridge.from_session, Files(),
+                       set_info=(lambda: open_set(live)) if live else None,
+                       provide_set=lambda guest, saved: provide_set(live, session.share, ui, guest, saved))
         bridge.session = session
         invite = net.ticket(endpoint)
         with open(os.path.join(app_dir(), "invite.txt"), "w", encoding="utf-8") as f:
@@ -144,7 +189,58 @@ async def host(settings, peer, approve, bridge, on_invite=None):
         await endpoint.close()
 
 
-async def join(settings, peer, ticket, bridge):
+async def get_host_set(guest, live, bridge, ui):
+    """When the host's set isn't open in this Live, offer to download it, open it in Live and then sync."""
+    theirs = guest.host_set
+    if not theirs or not theirs.get("tracks"):
+        return
+    for _ in range(10):  # Live connects within a few seconds of the companion starting
+        if live.hello is not None:
+            break
+        await asyncio.sleep(0.5)
+    mine = open_set(live)
+    if mine is not None and liveset.same_set(theirs["tracks"], mine["tracks"]):
+        return
+    host_name = next((p.get("name") for p in guest.roster if p.get("host")), None) or "the host"
+    set_name = str(theirs.get("name") or "%s's set" % host_name)[:80]
+    warning = "You don't have %s's set open, so edits won't line up until you both have the same set open." % host_name
+    if ui is None:
+        return log.warning("%s The window can download it for you.", warning)
+    bridge.hold()
+    try:
+        folder = None
+        if await ui.ask("download", {"host": host_name, "name": set_name, "open": mine is not None}):
+            folder = await ui.ask("folder", {"name": set_name,
+                                             "default": os.path.join(os.path.expanduser("~"), "Documents", "AbleShare",
+                                                                     "Sets")})
+        if not folder:
+            return log.warning("%s", warning)
+        ui.notify("set", "Waiting for %s to save the set..." % host_name)
+        manifest = await guest.request_set()
+        if isinstance(manifest, str):
+            return log.warning("could not get the set: %s", manifest)
+        ui.notify("set", "Downloading %s..." % set_name)
+        als = await liveset.unpack(manifest, folder, guest.get, lambda done, total: ui.notify("progress", (done, total)))
+        if als is None:
+            return log.warning("could not get the set: its file didn't arrive")
+        log.info("received the set %s: %s", set_name, als)
+        ui.notify("set", "Opening it in Live. If Live asks about the set that's open now, save it or don't.")
+        os.startfile(als)
+        for _ in range(int(OPEN_SET_SECONDS * 2)):
+            mine = open_set(live)
+            if mine is not None and liveset.same_set(theirs["tracks"], mine["tracks"]):
+                log.info("Live opened %s: syncing", set_name)
+                bridge.release(manifest.get("after"))
+                return
+            await asyncio.sleep(0.5)
+        log.warning("Live didn't open %s: open %s yourself", set_name, als)
+    finally:
+        ui.notify("set", None)
+        if bridge.held is not None:
+            bridge.release()
+
+
+async def join(settings, peer, ticket, bridge, live=None, ui=None):
     endpoint = await net.bind(settings, config.node_key())
     try:
         log.info("connecting to the host...")
@@ -157,10 +253,13 @@ async def join(settings, peer, ticket, bridge):
             return
         log.info("joined. In session: %s", ", ".join("%s (%s)" % (p.get("name"), p.get("peer")) for p in guest.roster))
         bridge.session = guest
+        checker = asyncio.ensure_future(get_host_set(guest, live, bridge, ui)) if live else None
         try:
             reason = await guest.run()
         finally:
             bridge.session = None
+            if checker is not None:
+                checker.cancel()
         log.info("session ended: %s", reason)
     finally:
         await endpoint.close()

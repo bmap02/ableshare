@@ -52,6 +52,30 @@ def save_name(name):
         json.dump(data, f, indent=1)
 
 
+def known_set(name):
+    """The .als the host pointed AbleShare at for a set of this name, if it's still there."""
+    try:
+        with open(_path("sets.json"), "r", encoding="utf-8") as f:
+            path = json.load(f).get(name)
+        return path if isinstance(path, str) and os.path.isfile(path) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def remember_set(name, path):
+    data = {}
+    try:
+        with open(_path("sets.json"), "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        pass
+    data = data if isinstance(data, dict) else {}
+    data[name] = path
+    os.makedirs(app_dir(), exist_ok=True)
+    with open(_path("sets.json"), "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+
+
 def peer_id():
     """Same file and format as the Remote Script's ids.peer_id()."""
     try:

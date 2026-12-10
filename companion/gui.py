@@ -15,7 +15,7 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 
 from . import VERSION, config, install, net, update
 from .activity import describe_ops
@@ -246,6 +246,12 @@ class App(object):
         self.ask_more = self._label(self.ask_panel, "", 9, DIM)
         self.ask_more.pack(side="left", padx=(6, 0))
 
+        # sending the set: a prompt (download it? where? save it?) or what's happening, with a progress bar
+        self.prompts = []       # [(kind, info, future)] waiting for an answer, oldest first
+        self.set_status = None  # what's happening while there's no prompt, e.g. "Downloading..."
+        self.set_progress = None  # (done bytes, total bytes)
+        self.set_panel = tk.Frame(view, bg=PANEL, padx=12, pady=10, highlightthickness=1, highlightbackground=ACCENT)
+
         self.activity_label = self._label(view, "Activity", 9, DIM, bold=True)
         self.activity_label.pack(anchor="w", pady=(12, 4))
         self.log = tk.Text(view, bg=PANEL, fg=DIM, relief="flat", font=(self.font["mono"], 9), wrap="word", padx=10, pady=8,
@@ -297,7 +303,7 @@ class App(object):
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
         self.task = self.loop.create_task(self.run_companion(args, approve=self._approve, on_invite=self._invite,
-                                                             on_ops=lambda ops: self.q.put(("ops", ops))))
+                                                             on_ops=lambda ops: self.q.put(("ops", ops)), ui=self))
         try:
             self.loop.run_until_complete(self.task)
         except asyncio.CancelledError:
@@ -308,6 +314,15 @@ class App(object):
             log.exception("AbleShare stopped because of an error")
         finally:
             self.q.put(("stopped", None))
+
+    def ask(self, kind, info):
+        """A set prompt (called on the companion's loop): a future the window answers, or the companion settles."""
+        future = self.loop.create_future()
+        self.q.put(("prompt", (kind, info, future)))
+        return future
+
+    def notify(self, kind, info):
+        self.q.put(("notify", (kind, info)))
 
     async def _approve(self, info):
         future = self.loop.create_future()
@@ -348,11 +363,23 @@ class App(object):
                     self.update_text.configure(text="The update didn't work: %s" % data, fg=BAD)
                     self.update_yes.configure(text="Try again", state="normal")
                     self.update_no.configure(state="normal")
+                elif kind == "prompt":
+                    self.prompts.append(data)
+                    self._show_set()
+                elif kind == "notify":
+                    what, info = data
+                    if what == "set":
+                        self.set_status, self.set_progress = info, None
+                    else:
+                        self.set_progress = info
+                    self._show_set()
                 elif kind == "stopped":
                     self._set_status("Stopped", BAD)
                     self.task = None
         except queue.Empty:
             pass
+        if self.prompts and self.prompts[0][2].done():  # settled by the companion, e.g. the host saved
+            self._show_set()
         if self.asks and self.asks[0][1].done():  # timed out or the session stopped: don't leave it on screen
             self._show_ask()
         self.root.after(100, self._poll)
@@ -377,6 +404,93 @@ class App(object):
             future = self.asks.pop(0)[1]
             self.loop.call_soon_threadsafe(lambda f=future: f.done() or f.set_result(yes))
         self._show_ask()
+
+    def _show_set(self):
+        """The oldest set prompt, else what's happening with the set, else nothing."""
+        while self.prompts and self.prompts[0][2].done():
+            self.prompts.pop(0)
+        panel = self.set_panel
+        for child in panel.winfo_children():
+            child.destroy()
+        if not self.prompts and not self.set_status:
+            panel.pack_forget()
+            return
+        if self.prompts:
+            kind, info, _ = self.prompts[0]
+            getattr(self, "_prompt_" + kind)(panel, info)
+            self.root.deiconify()
+            self.root.lift()
+            self.root.bell()
+        else:
+            self._label(panel, self.set_status, 10, wraplength=360, justify="left").pack(anchor="w")
+            if self.set_progress:
+                done, total = self.set_progress
+                bar = tk.Canvas(panel, width=360, height=6, bg=FIELD, highlightthickness=0)
+                bar.pack(fill="x", pady=(8, 4))
+                bar.create_rectangle(0, 0, int(360 * done / max(total, 1)), 6, fill=ACCENT, outline=ACCENT)
+                self._label(panel, "%.1f of %.1f MB" % (done / 1048576.0, total / 1048576.0), 9, DIM).pack(anchor="w")
+        panel.pack(fill="x", pady=(12, 0), before=self.activity_label)
+
+    def _settle(self, value):
+        if self.prompts:
+            future = self.prompts.pop(0)[2]
+            self.loop.call_soon_threadsafe(lambda f=future: f.done() or f.set_result(value))
+        self._show_set()
+
+    def _prompt_frame(self, panel, title, text, buttons):
+        """Title, text and buttons [(label, value, primary)] (value: what the prompt answers, or a function giving it,
+        or ("do", function) for a button that runs it instead), in the midnight colours."""
+        self._label(panel, title, 10, ACCENT_HI, bold=True, wraplength=360, justify="left").pack(anchor="w")
+        self._label(panel, text, 9, DIM, wraplength=360, justify="left").pack(anchor="w", pady=(2, 8))
+        body = tk.Frame(panel, bg=PANEL)
+        body.pack(fill="x")
+        row = tk.Frame(panel, bg=PANEL)
+        row.pack(fill="x", pady=(8, 0))
+        for label, value, primary in buttons:
+            command = value[1] if isinstance(value, tuple) else lambda v=value: self._settle(v() if callable(v) else v)
+            self._button(row, label, command, primary=primary, small=True).pack(side="left", padx=(0, 6))
+        return body
+
+    def _prompt_download(self, panel, info):
+        where = "Your Live has another set open." if info.get("open") else "AbleShare can't see a set open in your Live."
+        self._prompt_frame(panel, "Download %s's set?" % info["host"],
+                           "%s To edit together, download \"%s\" and AbleShare opens it in Live." % (where, info["name"]),
+                           [("Download", True, True), ("No", False, False)])
+
+    def _prompt_folder(self, panel, info):
+        folder = [info["default"]]
+        body = self._prompt_frame(panel, "Where should the set go?",
+                                  "\"%s\" and its samples go in a folder of their own here." % info["name"],
+                                  [("Download here", lambda: folder[0], True), ("Cancel", None, False)])
+        fit = lambda path: path if len(path) <= 34 else "..." + path[-31:]  # a long path keeps its end
+        shown = tk.Label(body, text=fit(folder[0]), bg=FIELD, fg=TEXT, font=(self.font["mono"], 9), anchor="w", padx=8,
+                         pady=6, width=1)
+        shown.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        def browse():
+            picked = filedialog.askdirectory(parent=self.root, initialdir=folder[0] if os.path.isdir(folder[0])
+                                             else os.path.expanduser("~"), title="Where should the set go?")
+            if picked:
+                folder[0] = os.path.normpath(picked)
+                shown.configure(text=fit(folder[0]))
+        self._button(body, "Browse...", browse, primary=False, small=True).pack(side="right")
+
+    def _prompt_pick_set(self, panel, info):
+        def browse():
+            picked = filedialog.askopenfilename(parent=self.root, title="Find %s" % (info.get("name") or "your set"),
+                                                filetypes=[("Live sets", "*.als")])
+            if picked:
+                self._settle(os.path.normpath(picked))
+        self._prompt_frame(panel, "%s wants your set" % info["guest"],
+                           "AbleShare couldn't find the file for \"%s\". Point it at the set's .als file "
+                           "(it remembers it next time)." % (info.get("name") or "your set"),
+                           [("Find the set...", ("do", browse), True), ("Don't send", None, False)])
+
+    def _prompt_save(self, panel, info):
+        self._prompt_frame(panel, "%s wants your set" % info["guest"],
+                           "Save \"%s\" in Live (Ctrl+S) and it's sent right away, with everything up to now."
+                           % info["name"],
+                           [("Send last save", "last", False), ("Don't send", "cancel", False)])
 
     def _feed(self, key, text):
         """One line about your edits. The same kind of edit again replaces the last line and counts up, so a tempo
@@ -405,7 +519,7 @@ class App(object):
         if "joined. In session" in line or "connected to the host" in line:
             self._set_status("Connected", GOOD)
         tag = "warn" if any(w in line for w in ("could not", "failed", "error", "refused", "gave up")) else \
-            "gone" if any(w in line for w in (" left", "disconnected", "went silent", "lost the connection",
+            "gone" if any(w in line for w in (" left", "disconnected", "went silent", "lost the connection", "won't line up",
                                               "session ended", "stopped answering")) else \
             "highlight" if "Live set: " in line or "in session: " in line else \
             "good" if any(w in line for w in ("joined", "connected", "received", "sent ")) else None
@@ -446,6 +560,9 @@ class App(object):
             self.loop.call_soon_threadsafe(self.task.cancel)
             self.thread.join(5)
         self.asks.clear()
+        self.prompts.clear()
+        self.set_status = self.set_progress = None
+        self.set_panel.pack_forget()
         self.ask_panel.pack_forget()
         self.set_label.pack_forget()
         self._show_people("")

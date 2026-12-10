@@ -11,7 +11,7 @@ from .ids import peer_id
 from .link import Link
 from .watcher import Watcher
 
-VERSION = "0.6.18"
+VERSION = "0.6.19"
 ERROR_REPEAT_SECONDS = 10.0  # the same traceback is logged at most this often, so a bad tick can't flood Log.txt
 DIFF_BUDGET = 0.010          # seconds per tick for finding local edits
 APPLY_BUDGET = 0.010         # seconds per tick for applying remote edits
@@ -74,6 +74,8 @@ class AbleShareSurface(ControlSurface):
         self.link = Link(self.log, self.on_message, {"script": VERSION, "live": live_version(), "peer": self.peer})
         self.safe(self._start_watching)
         self.link.hello["watching"] = self.watcher is not None  # the companion warns when this set isn't watched
+        if self.watcher is not None:  # the companion compares them with the host's, to tell if this is the same set
+            self.link.hello["tracks"] = [t.id for t in self.watcher.model.tracks][:500]
         self.log("started v%s" % VERSION)
 
     def log(self, text):

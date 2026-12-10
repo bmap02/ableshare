@@ -26,7 +26,7 @@ Then set up Live as in the [README](../README.md#set-up-ableton-once).
 
 ### Two PCs from the terminal
 1. **Host**: save the set. Copy the `.als` and its samples to the guest's PC; both open it in Live.
-   (Phase 6 will send the set automatically.)
+   (The window can send it instead: a guest without the host's set is offered a download.)
 2. **Host**:
    ```powershell
    python -m companion host --name Alice
@@ -261,6 +261,36 @@ Not built yet. What Live's API allows for each, and the plan. The README's Featu
   2. Listen for a device's `parameters` list changing (Configure) and rebuild that device, so newly configured
      knobs sync from then on.
   3. Presets (below) carry the full state, including knobs Live never exposes and the Configure list itself.
+
+### Sending the set (Phase 6)
+- **When:** the host's welcome carries the name and track IDs of its open set (the Remote Script puts the open set's
+  track IDs in its hello; Live restarts the script when another set opens). If the guest's Live has no set open, or
+  under half of the host's track IDs are in it, the guest is asked whether to download the host's set. Others' edits
+  are held meanwhile and the guest's own aren't sent.
+- **Guest says yes:** a box shows where the set goes (default `Documents\AbleShare\Sets`, into `<set> Project`) with
+  Browse for Windows' folder picker. The guest sends `set.request`; once the host has saved, its reply lists the
+  `.als` and samples, fetched by hash like any file, with a progress bar. AbleShare opens the `.als` (Live asks about
+  the set that was open) and, once Live's hello carries the host's track IDs, applies the held edits the host made
+  after saving (the reply's `after` is the host's seq at the save; earlier ones are in the file).
+- **Guest says no:** they join anyway, with a warning that edits won't line up until both have the same set open.
+- **Host side:** Live's API gives neither the set's path nor a way to save. The path comes from Live's `Log.txt`
+  ("Loading document ..."), else from where the host pointed AbleShare before (`sets.json`), else the host is asked to
+  find the `.als`. The host is asked to save (Ctrl+S); the set is packed as soon as the file changes, or the last save
+  is sent if the host chooses. Guests asking meanwhile share one prompt.
+- **What is sent:** the `.als` and the samples and Max devices it uses (`liveset.samples`), except Live's own
+  libraries (RelativePathType 5 and 7); a sample that moved is found by its relative path, as Live does. The guest's
+  copy has every sample in its project folder (inside-project files keep their place, others go to
+  `Samples/Imported`) and its FileRefs rewritten to point there with RelativePathType 3, so nobody needs Collect All.
+  Samples that don't arrive are left out: Live shows them as missing.
+- **Known issue (seen 0.6.19, local test):** Live opened the downloaded set saying its samples were missing, although
+  every FileRef already pointed at the copies in its project folder (type 3, relative and absolute paths, the same
+  form Live writes itself). Workaround: in Live, locate one missing sample in the set's `Samples` folder (hot-swap or
+  File Manager); Live then finds the rest. Likely cause, not yet tested: the copies carry the time they were copied,
+  while each SampleRef's `LastModDate` holds the original's; sending each sample's modified time and setting it on
+  the copy (`os.utime`) may fix it.
+- **Not yet:** progress moves per file, not within one; a host's `Save As` under a new name isn't in Live's log
+  until the set is opened again (the host is asked to find it); plug-in presets.
+- **Look:** every box is in the window's midnight colours; only Windows' folder picker, opened by Browse, is not.
 
 ### Plug-in presets (full plug-in state)
 - **Why:** many settings (a whole Serum patch, wavetables, internal modulation) are never exposed as parameters.
