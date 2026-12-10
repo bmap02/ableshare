@@ -12,6 +12,7 @@ import queue
 import sys
 import threading
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import messagebox
 
 from . import config, install, net
@@ -23,7 +24,12 @@ log = logging.getLogger("ableshare")
 BG, PANEL, FIELD, LINE = "#0b0f1a", "#121829", "#1a2237", "#262f4a"
 TEXT, DIM, ACCENT, ACCENT_HI, GOOD, BAD = "#e7eaf3", "#8a93ab", "#6d5dfc", "#8577ff", "#3ecf8e", "#ff6b6b"
 GONE = "#ffa94d"  # someone left or a connection dropped
-FONT = "Segoe UI"
+# Windows 11's own UI fonts, falling back to Windows 10's (picked once Tk is running)
+FONTS = {"text": ("Segoe UI Variable Text", "Segoe UI"),
+         "semi": ("Segoe UI Variable Text Semibold", "Segoe UI Semibold"),
+         "display": ("Segoe UI Variable Display Semib", "Segoe UI Semibold"),
+         "mono": ("Cascadia Mono", "Consolas"),
+         "mono_semi": ("Cascadia Mono SemiBold", "Consolas")}
 
 
 class ToQueue(logging.Handler):
@@ -45,10 +51,12 @@ class App(object):
 
         self.root = tk.Tk()
         self.root.title("AbleShare")
-        self.root.configure(bg=BG)
-        self.root.geometry("560x600")
-        self.root.minsize(480, 520)
+        installed = set(tkfont.families(self.root))
+        self.font = {role: next((f for f in names if f in installed), names[-1]) for role, names in FONTS.items()}
+        self.root.configure(bg=PANEL)
+        self.root.resizable(False, False)  # no fixed size: Tk fits the window to whichever screen is showing
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self._dark_title_bar()
         icon = os.path.join(install.ROOT, "assets", "icon.png")
         if os.path.isfile(icon):
             self.icon = tk.PhotoImage(file=icon)  # kept, or Tk drops it
@@ -68,38 +76,60 @@ class App(object):
             log.info("%s", message.replace("\n", " "))
         self.root.after(100, self._poll)
 
+    def _dark_title_bar(self):
+        """Colour Windows' title bar like the window (Windows 11; Windows 10 gets its plain dark title bar)."""
+        if os.name != "nt":
+            return
+        import ctypes
+        try:
+            self.root.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
+            colorref = lambda h: ctypes.c_int(int(h[5:7] + h[3:5] + h[1:3], 16))  # "#rrggbb" -> 0x00bbggrr
+            for attribute, value in ((20, ctypes.c_int(1)), (35, colorref(PANEL)), (34, colorref(PANEL)),
+                                     (36, colorref(TEXT))):  # dark mode, caption, border, caption text
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value))
+        except Exception:
+            pass  # an older Windows keeps its normal title bar
+
     # ------------------------------------------------------------------ widgets
 
     def _label(self, parent, text, size=10, color=TEXT, bold=False, **kw):
-        return tk.Label(parent, text=text, bg=parent["bg"], fg=color, font=(FONT, size, "bold" if bold else "normal"), **kw)
+        return tk.Label(parent, text=text, bg=parent["bg"], fg=color, font=(self.font["semi" if bold else "text"], size), **kw)
 
     def _entry(self, parent):
-        return tk.Entry(parent, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", font=(FONT, 11),
+        return tk.Entry(parent, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", font=(self.font["text"], 11),
                         highlightthickness=1, highlightbackground=LINE, highlightcolor=ACCENT)
 
     def _button(self, parent, text, command, primary=True):
-        color = ACCENT if primary else FIELD
-        b = tk.Button(parent, text=text, command=command, bg=color, fg=TEXT, activebackground=ACCENT_HI if primary else LINE,
-                      activeforeground=TEXT, relief="flat", bd=0, font=(FONT, 11, "bold"), cursor="hand2", padx=18, pady=9)
-        b.bind("<Enter>", lambda e: b.configure(bg=ACCENT_HI if primary else LINE))
-        b.bind("<Leave>", lambda e: b.configure(bg=color))
+        rest, hover, pressed = (ACCENT, "#9083ff", "#5a48f0") if primary else (FIELD, "#2e3858", "#3a4466")
+        b = tk.Button(parent, text=text, command=command, bg=rest, fg=TEXT, activebackground=pressed,
+                      activeforeground=TEXT, relief="flat", bd=0, font=(self.font["semi"], 11), cursor="hand2", padx=18, pady=9)
+        b.bind("<Enter>", lambda e: b.configure(bg=hover))
+        b.bind("<Leave>", lambda e: b.configure(bg=rest))
         return b
 
     def _start_view(self):
-        view = tk.Frame(self.root, bg=BG)
-        card = tk.Frame(view, bg=PANEL, padx=36, pady=32, highlightthickness=1, highlightbackground=LINE)
-        card.place(relx=0.5, rely=0.5, anchor="center")
+        view = card = tk.Frame(self.root, bg=PANEL, padx=32, pady=26)  # the window is just the card
+        tk.Frame(card, bg=PANEL, width=300, height=0).pack()  # sets the card's width
 
-        self._label(card, "AbleShare", 26, bold=True).pack()
-        self._label(card, "Edit one Ableton Live set together", 10, DIM).pack(pady=(2, 22))
+        title = tk.Frame(card, bg=PANEL)
+        title.pack()
+        title_icon = os.path.join(install.ROOT, "assets", "icon-title.png")  # drawn at this size on the card colour
+        if os.path.isfile(title_icon):
+            self.title_icon = tk.PhotoImage(file=title_icon)  # kept, or Tk drops it
+            tk.Label(title, image=self.title_icon, bg=PANEL, bd=0).pack(side="left", padx=(0, 10))
+        tk.Label(title, text="AbleShare", bg=PANEL, fg=TEXT, font=(self.font["display"], 24)).pack(side="left")
+        self._label(card, "Edit one Ableton Live set together", 10, DIM).pack(pady=(2, 18))
 
         tabs = tk.Frame(card, bg=FIELD, padx=3, pady=3)
-        tabs.pack(fill="x", pady=(0, 20))
+        tabs.pack(fill="x", pady=(0, 16))
         self.tab = {}
         for mode, text in (("host", "Host a session"), ("join", "Join a session")):
-            t = tk.Label(tabs, text=text, font=(FONT, 10, "bold"), pady=7, cursor="hand2")
+            t = tk.Label(tabs, text=text, font=(self.font["semi"], 10), pady=7, cursor="hand2")
             t.pack(side="left", fill="x", expand=True)
             t.bind("<Button-1>", lambda e, m=mode: self._pick(m))
+            t.bind("<Enter>", lambda e, m=mode: self._hover_tab(m, True))
+            t.bind("<Leave>", lambda e, m=mode: self._hover_tab(m, False))
             self.tab[mode] = t
 
         self._label(card, "Your name", 9, DIM, bold=True).pack(anchor="w")
@@ -115,44 +145,48 @@ class App(object):
 
         self.go = self._button(card, "Start hosting", self.start)
         self.go.pack(fill="x", pady=(6, 0))
-        self.error = self._label(card, "", 9, BAD, wraplength=320, justify="left")
-        self.error.pack(anchor="w", pady=(10, 0))
+        self.error = self._label(card, "", 9, BAD, wraplength=300, justify="left")
+        self.error.pack(anchor="w", pady=(8, 0))
         self.hint = self._label(card, "Open your set in Live first, with AbleShare picked as a Control Surface.", 9, DIM,
-                                wraplength=320, justify="left")
+                                wraplength=300, justify="left")
         self.hint.pack(anchor="w")
         return view
 
     def _session_view(self):
-        view = tk.Frame(self.root, bg=BG, padx=24, pady=20)
+        view = tk.Frame(self.root, bg=BG, padx=16, pady=14)
         top = tk.Frame(view, bg=BG)
         top.pack(fill="x")
         self.dot = tk.Canvas(top, width=12, height=12, bg=BG, highlightthickness=0)
         self.dot.pack(side="left", padx=(0, 8))
-        self.status = self._label(top, "", 13, bold=True)
+        self.status = self._label(top, "", 12, bold=True)
         self.status.pack(side="left")
         self._button(top, "Leave", self.stop, primary=False).pack(side="right")
 
-        self.invite_panel = tk.Frame(view, bg=PANEL, padx=16, pady=14, highlightthickness=1, highlightbackground=LINE)
+        self.invite_panel = tk.Frame(view, bg=PANEL, padx=12, pady=10, highlightthickness=1, highlightbackground=LINE)
         self._label(self.invite_panel, "Send this invite to your friends", 9, DIM, bold=True).pack(anchor="w")
         row = tk.Frame(self.invite_panel, bg=PANEL)
         row.pack(fill="x", pady=(6, 0))
-        self.invite_text = tk.Entry(row, bg=FIELD, fg=TEXT, readonlybackground=FIELD, relief="flat", font=("Consolas", 9),
-                                    highlightthickness=0)
+        self.invite_text = tk.Entry(row, bg=FIELD, fg=TEXT, readonlybackground=FIELD, relief="flat", font=(self.font["mono"], 9),
+                                    highlightthickness=0, width=34)
         self.invite_text.pack(side="left", fill="x", expand=True, ipady=7, padx=(0, 8))
         self.copy = self._button(row, "Copy", self.copy_invite)
         self.copy.pack(side="right")
 
-        self._label(view, "Activity", 9, DIM, bold=True).pack(anchor="w", pady=(18, 4))
-        self.log = tk.Text(view, bg=PANEL, fg=DIM, relief="flat", font=("Consolas", 9), wrap="word", padx=12, pady=10,
-                           highlightthickness=1, highlightbackground=LINE, state="disabled")
+        self._label(view, "Activity", 9, DIM, bold=True).pack(anchor="w", pady=(12, 4))
+        self.log = tk.Text(view, bg=PANEL, fg=DIM, relief="flat", font=(self.font["mono"], 9), wrap="word", padx=10, pady=8,
+                           highlightthickness=1, highlightbackground=LINE, state="disabled", width=52, height=14)
         self.log.pack(fill="both", expand=True)
         self.log.tag_configure("warn", foreground=BAD)
         self.log.tag_configure("good", foreground=GOOD)
         self.log.tag_configure("gone", foreground=GONE)
-        self.log.tag_configure("highlight", foreground=ACCENT_HI, font=("Consolas", 9, "bold"))
+        self.log.tag_configure("highlight", foreground=ACCENT_HI, font=(self.font["mono_semi"], 9))
         return view
 
     # ------------------------------------------------------------------ start view
+
+    def _hover_tab(self, mode, inside):
+        if mode != self.mode:  # the chosen tab stays as it is
+            self.tab[mode].configure(bg="#2e3858" if inside else FIELD, fg=TEXT if inside else DIM)
 
     def _pick(self, mode):
         self.mode = mode
