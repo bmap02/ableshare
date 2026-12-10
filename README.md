@@ -1,5 +1,15 @@
 <p align="center"><img src="assets/logo-wordmark.svg" alt="AbleShare" width="420"></p>
 
+<p align="center">
+  <a href="https://github.com/bmap02/ableshare/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/bmap02/ableshare?label=release&color=6d5dfc"></a>
+  <img alt="Status: early development" src="https://img.shields.io/badge/status-early%20development-orange">
+  <a href="https://github.com/bmap02/ableshare/actions/workflows/build.yml"><img alt="Build" src="https://github.com/bmap02/ableshare/actions/workflows/build.yml/badge.svg"></a>
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078d4">
+  <img alt="Ableton Live 12" src="https://img.shields.io/badge/Ableton%20Live-12-1a1a1a">
+  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue"></a>
+  <a href="https://github.com/bmap02/ableshare/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/bmap02/ableshare/total?color=3ecf8e"></a>
+</p>
+
 Edit one Ableton Live 12 set together with friends, each in your own Live, in real time. Free and peer to peer: the
 host's own PC is the server, no account needed. No audio is streamed; everyone hears their own Live (talk on Discord).
 
@@ -106,3 +116,10 @@ Details per phase: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#phase-notes).
 
 Running from source, the test guest, settings, message formats and how it all works: see
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## License
+
+AbleShare is free and open source under the [Apache License 2.0](LICENSE): use it, change it and share it, keeping the
+copyright and [NOTICE](NOTICE). Copyright 2026 Benjamin Maples (bmap02). The AbleShare name and logo are not part of
+the license, so a modified version needs its own. Ableton and Ableton Live are trademarks of Ableton AG; AbleShare
+is not affiliated with Ableton.

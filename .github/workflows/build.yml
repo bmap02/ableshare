@@ -39,4 +39,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/AbleShare.exe --title "AbleShare ${{ github.ref_name }}" --generate-notes
+        run: gh release create "${{ github.ref_name }}" dist/AbleShare.exe LICENSE NOTICE --title "AbleShare ${{ github.ref_name }}" --generate-notes
