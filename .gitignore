@@ -30,3 +30,6 @@ Backup/
 build/
 dist/
 *.spec
+
+# local tool that redraws assets/icon.png and icon.ico from the logo
+packaging/make_icon.py

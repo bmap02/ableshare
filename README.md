@@ -1,4 +1,4 @@
-# AbleShare
+<p align="center"><img src="assets/logo-wordmark.svg" alt="AbleShare" width="420"></p>
 
 Edit one Ableton Live 12 set together with friends, each in your own Live, in real time. Free and peer to peer: the
 host's own PC is the server, no account needed. No audio is streamed; everyone hears their own Live (talk on Discord).

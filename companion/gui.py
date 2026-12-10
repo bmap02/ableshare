@@ -48,6 +48,10 @@ class App(object):
         self.root.geometry("560x600")
         self.root.minsize(480, 520)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+        icon = os.path.join(install.ROOT, "assets", "icon.png")
+        if os.path.isfile(icon):
+            self.icon = tk.PhotoImage(file=icon)  # kept, or Tk drops it
+            self.root.iconphoto(True, self.icon)
 
         handler = ToQueue(self.q)
         handler.setFormatter(logging.Formatter("%(asctime)s  %(message)s", "%H:%M:%S"))
