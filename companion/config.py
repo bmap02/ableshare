@@ -37,6 +37,21 @@ def load_config():
     return config
 
 
+def save_name(name):
+    """Remember the name typed at the exe's prompt in config.json, keeping its other settings."""
+    data = {}
+    try:
+        with open(_path("config.json"), "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        pass
+    data = data if isinstance(data, dict) else {}
+    data["name"] = name
+    os.makedirs(app_dir(), exist_ok=True)
+    with open(_path("config.json"), "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+
+
 def peer_id():
     """Same file and format as the Remote Script's ids.peer_id()."""
     try:

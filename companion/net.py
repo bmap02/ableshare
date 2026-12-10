@@ -63,11 +63,22 @@ async def accept(endpoint):
     return IrohChannel(conn, await conn.accept_bi())
 
 
+def looks_like_ticket(text):
+    try:
+        iroh.EndpointTicket.from_string(text.strip())
+        return True
+    except Exception:
+        return False
+
+
 async def dial(endpoint, ticket_text):
     try:
         addr = iroh.EndpointTicket.from_string(ticket_text.strip()).endpoint_addr()
     except Exception as e:
         raise ValueError("that doesn't look like an AbleShare invite ticket (%s)" % e)
+    if str(addr.id()) == str(endpoint.id()):
+        raise ValueError("that is this computer's own invite: a second AbleShare on the same Windows account can't join "
+                         "it (use the test guest, or join from another PC)")
     conn = await endpoint.connect(addr, ALPN)
     return IrohChannel(conn, await conn.open_bi())
 

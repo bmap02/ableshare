@@ -53,6 +53,20 @@ moving things, saving and reopening. Duplicated tracks get fresh IDs.
 
 ## Install
 
+### The easy way: AbleShare.exe
+
+1. Download **AbleShare.exe** from the [latest release](https://github.com/bmap02/ableshare/releases/latest).
+   No Python needed. Windows may say "Windows protected your PC" because the exe isn't signed: click
+   **More info → Run anyway**.
+2. Double-click it. The first time, it puts the Remote Script in Live's User Library (and updates it whenever a newer
+   exe runs). Then it asks whether to **host** or **join**.
+3. Restart Live and pick **AbleShare** under **Settings → Link, Tempo & MIDI → Control Surface** (Input/Output: None).
+
+From a terminal it takes the same commands as below: `AbleShare.exe host`, `AbleShare.exe join <ticket>`,
+`AbleShare.exe install`.
+
+### From source (developers)
+
 ```powershell
 git clone https://github.com/bmap02/ableshare.git
 cd ableshare
@@ -189,6 +203,16 @@ this PC with relays turned off.
 | `tests/` | Offline tests and the fake Live |
 
 The Remote Script must stay compatible with Live's Python 3.11 and use only the standard library.
+
+### Releases
+
+`.github/workflows/build.yml` runs the tests and builds `AbleShare.exe` (PyInstaller, `packaging/build.ps1`) on every
+push and pull request. To publish a release, bump `VERSION` in `companion/__init__.py` and
+`remote_script/AbleShare/surface.py`, commit, then push a tag:
+
+```powershell
+git tag v0.6.8; git push origin v0.6.8
+```
 
 ### Message formats
 

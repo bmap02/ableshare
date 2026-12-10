@@ -3,6 +3,8 @@
     python -m companion                    solo: Live link only (type a JSON op to send it to Live as a test)
     python -m companion host               host a session: prints an invite ticket, asks you to approve joiners
     python -m companion join <ticket>      join a host's session
+    python -m companion install            put the Remote Script in Live's User Library (the exe does this itself)
+AbleShare.exe takes the same arguments; double-clicked, it asks whether to host or join.
 Options: --name NAME (shown to others), --relay default|disabled|https://your-relay
 """
 
@@ -15,6 +17,7 @@ import sys
 import threading
 
 from . import config, net
+from . import install
 from .bridge import Bridge
 from .files import Files
 from .live_link import LiveLink, app_dir
@@ -156,25 +159,69 @@ async def join(settings, peer, ticket, bridge):
         await endpoint.close()
 
 
+def ask(args):
+    """Double-clicked exe: no arguments, so ask what to do."""
+    print("AbleShare - edit one Ableton Live set together.\n")
+    while args.mode == "solo":
+        choice = input("Host a session (h) or join one (j)? ").strip().lower()
+        if choice.startswith("h"):
+            args.mode = "host"
+        elif choice.startswith("j"):
+            args.mode = "join"
+    if args.mode == "join":
+        while not args.ticket:
+            ticket = input("Paste the invite your friend sent you: ").strip()
+            if net.looks_like_ticket(ticket):
+                args.ticket = ticket
+            elif ticket:
+                print("That isn't an invite. It's the long line starting with \"endpoint\" that the host's window shows.")
+    default = config.load_config()["name"]
+    name = None
+    while name is None:
+        name = input("Type your name, as others will see it (Enter keeps %s): " % default).strip()
+        if net.looks_like_ticket(name) or len(name) > 40:
+            print("That looks like an invite, not a name. Names are up to 40 characters.")
+            name = None
+    if name and name != default:
+        config.save_name(name)  # the default next time
+    args.name = args.name or name or None
+
+
 def main():
-    parser = argparse.ArgumentParser(prog="python -m companion", description="AbleShare companion")
-    parser.add_argument("mode", nargs="?", choices=("solo", "host", "join"), default="solo")
+    frozen = getattr(sys, "frozen", False)
+    parser = argparse.ArgumentParser(prog="AbleShare" if frozen else "python -m companion",
+                                     description="AbleShare companion")
+    parser.add_argument("mode", nargs="?", choices=("solo", "host", "join", "install"), default="solo")
     parser.add_argument("ticket", nargs="?", help="invite ticket (join)")
     parser.add_argument("--name")
     parser.add_argument("--relay", help="default, disabled, or https URL of your own relay")
     args = parser.parse_args()
-    if args.mode == "join" and not args.ticket:
-        parser.error("join needs the invite ticket")
-    os.makedirs(app_dir(), exist_ok=True)
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s AbleShare: %(message)s",
-        handlers=[logging.StreamHandler(), logging.FileHandler(os.path.join(app_dir(), "companion.log"), encoding="utf-8")])
+    clicked = frozen and len(sys.argv) == 1
+    if frozen or args.mode == "install":
+        for message in install.install():
+            print(message + "\n", flush=True)
+    if args.mode == "install":
+        return
     try:
+        if clicked:
+            ask(args)
+        if args.mode == "join" and not args.ticket:
+            parser.error("join needs the invite ticket")
+        os.makedirs(app_dir(), exist_ok=True)
+        logging.basicConfig(
+            level=logging.INFO, format="%(asctime)s AbleShare: %(message)s",
+            handlers=[logging.StreamHandler(),
+                      logging.FileHandler(os.path.join(app_dir(), "companion.log"), encoding="utf-8")])
         asyncio.run(run(args))
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         pass
     except ValueError as e:
         log.error("%s", e)
+    except Exception:  # shown and logged, not left for after the window closes
+        log.exception("AbleShare stopped because of an error")
+    finally:
+        if clicked:
+            input("\nAbleShare has stopped. Press Enter to close this window.")
 
 
 if __name__ == "__main__":

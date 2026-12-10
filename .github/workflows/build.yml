@@ -1,0 +1,42 @@
+# Tests and builds AbleShare.exe on every push and pull request.
+# Pushing a version tag (git tag v0.6.8 && git push origin v0.6.8) also publishes the exe as a GitHub Release.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write  # only used to create the release on a tag
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test
+        run: |
+          python -m pip install -r requirements.txt
+          python -m unittest discover -s tests
+      - name: Build AbleShare.exe
+        run: ./packaging/build.ps1
+      - name: Check the exe installs the Remote Script
+        run: |
+          $env:APPDATA = "$env:RUNNER_TEMP\appdata"; $env:USERPROFILE = "$env:RUNNER_TEMP\home"
+          ./dist/AbleShare.exe install
+          if (-not (Test-Path "$env:USERPROFILE\Documents\Ableton\User Library\Remote Scripts\AbleShare\surface.py")) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AbleShare
+          path: dist/AbleShare.exe
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/AbleShare.exe --title "AbleShare ${{ github.ref_name }}" --generate-notes

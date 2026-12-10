@@ -1,0 +1,7 @@
+# Builds dist\AbleShare.exe: the companion with Python, iroh and the Remote Script inside. Run from the repo root.
+$ErrorActionPreference = "Stop"
+python -m pip install -r requirements.txt pyinstaller==6.*
+python -m PyInstaller --noconfirm --clean --onefile --console --name AbleShare `
+    --add-data "remote_script/AbleShare;remote_script/AbleShare" `
+    --collect-all iroh `
+    packaging/ableshare.py

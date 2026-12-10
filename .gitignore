@@ -25,3 +25,8 @@ graphify-out/
 *.alc
 Backup/
 *.log
+
+# PyInstaller output
+build/
+dist/
+*.spec
