@@ -100,10 +100,11 @@ class App(object):
         return tk.Entry(parent, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", font=(self.font["text"], 11),
                         highlightthickness=1, highlightbackground=LINE, highlightcolor=ACCENT)
 
-    def _button(self, parent, text, command, primary=True):
+    def _button(self, parent, text, command, primary=True, small=False):
         rest, hover, pressed = (ACCENT, "#9083ff", "#5a48f0") if primary else (FIELD, "#2e3858", "#3a4466")
         b = tk.Button(parent, text=text, command=command, bg=rest, fg=TEXT, activebackground=pressed,
-                      activeforeground=TEXT, relief="flat", bd=0, font=(self.font["semi"], 11), cursor="hand2", padx=18, pady=9)
+                      activeforeground=TEXT, relief="flat", bd=0, font=(self.font["semi"], 10 if small else 11), cursor="hand2",
+                      padx=10 if small else 18, pady=3 if small else 9)
         b.bind("<Enter>", lambda e: b.configure(bg=hover))
         b.bind("<Leave>", lambda e: b.configure(bg=rest))
         return b
@@ -172,7 +173,29 @@ class App(object):
         self.copy = self._button(row, "Copy", self.copy_invite)
         self.copy.pack(side="right")
 
-        self._label(view, "Activity", 9, DIM, bold=True).pack(anchor="w", pady=(12, 4))
+        # the current session: the open set and who is in it (filled from the companion's log lines)
+        self.session_box = tk.Frame(view, bg=PANEL, padx=12, pady=8, highlightthickness=1, highlightbackground=LINE)
+        self.session_box.pack(fill="x", pady=(12, 0))
+        self._label(self.session_box, "Current session", 9, DIM, bold=True).pack(anchor="w")
+        self.set_label = self._label(self.session_box, "", 10)
+        self.people_box = tk.Frame(self.session_box, bg=PANEL)
+        self.people_box.pack(fill="x", pady=(4, 0))
+        self.me = config.peer_id()
+
+        # someone asking to join: shown here, one request at a time, instead of a separate popup window
+        self.asks = []  # [(info, future)] waiting for an answer, oldest first
+        self.ask_panel = tk.Frame(view, bg=PANEL, padx=10, pady=6, highlightthickness=1, highlightbackground=ACCENT)
+        self._button(self.ask_panel, "Decline", lambda: self._answer(False), primary=False, small=True).pack(side="right")
+        self._button(self.ask_panel, "Accept", lambda: self._answer(True), small=True).pack(side="right", padx=(0, 6))
+        self.ask_name = self._label(self.ask_panel, "", 10, ACCENT_HI, bold=True)  # who is asking, highlighted
+        self.ask_name.pack(side="left")
+        self.ask_text = self._label(self.ask_panel, " wants to join", 10)
+        self.ask_text.pack(side="left")
+        self.ask_more = self._label(self.ask_panel, "", 9, DIM)
+        self.ask_more.pack(side="left", padx=(6, 0))
+
+        self.activity_label = self._label(view, "Activity", 9, DIM, bold=True)
+        self.activity_label.pack(anchor="w", pady=(12, 4))
         self.log = tk.Text(view, bg=PANEL, fg=DIM, relief="flat", font=(self.font["mono"], 9), wrap="word", padx=10, pady=8,
                            highlightthickness=1, highlightbackground=LINE, state="disabled", width=52, height=14)
         self.log.pack(fill="both", expand=True)
@@ -257,10 +280,8 @@ class App(object):
                     self.invite_panel.pack(fill="x", pady=(16, 0), after=self.status.master)
                     self._set_status("Hosting", GOOD)
                 elif kind == "ask":
-                    info, future = data
-                    yes = messagebox.askyesno("Someone wants to join",
-                                              "%s wants to join your session.\n\nLet them in?" % info["name"], parent=self.root)
-                    self.loop.call_soon_threadsafe(lambda f=future, y=yes: f.done() or f.set_result(y))
+                    self.asks.append(data)
+                    self._show_ask()  # shows it, or updates the "more waiting" count
                 elif kind == "stopped":
                     self._set_status("Stopped", BAD)
                     self.task = None
@@ -268,7 +289,33 @@ class App(object):
             pass
         self.root.after(100, self._poll)
 
+    def _show_ask(self):
+        """Show the oldest join request, or hide the panel when none are left."""
+        while self.asks and self.asks[0][1].done():  # e.g. they gave up waiting
+            self.asks.pop(0)
+        if not self.asks:
+            self.ask_panel.pack_forget()
+            return
+        info = self.asks[0][0]
+        self.ask_name.configure(text=str(info["name"])[:40])
+        self.ask_more.configure(text="+%d waiting" % (len(self.asks) - 1) if len(self.asks) > 1 else "")
+        self.ask_panel.pack(fill="x", pady=(12, 0), before=self.activity_label)
+        self.root.deiconify()
+        self.root.lift()
+        self.root.bell()
+
+    def _answer(self, yes):
+        if self.asks:
+            future = self.asks.pop(0)[1]
+            self.loop.call_soon_threadsafe(lambda f=future: f.done() or f.set_result(yes))
+        self._show_ask()
+
     def _log(self, line):
+        if "Live set: " in line:
+            self.set_label.configure(text="Set: " + line.split("Live set: ", 1)[1])
+            self.set_label.pack(anchor="w", before=self.people_box, pady=(2, 0))
+        if "n session: " in line:  # "in session: Me (kngm), Tester (u4qh)", host first
+            self._show_people(line.split("n session: ", 1)[1])
         if "joined. In session" in line or "connected to the host" in line:
             self._set_status("Connected", GOOD)
         tag = "warn" if any(w in line for w in ("could not", "failed", "error", "refused", "gave up")) else \
@@ -280,6 +327,22 @@ class App(object):
         self.log.insert("end", line + "\n", tag)
         self.log.see("end")
         self.log.configure(state="disabled")
+
+    def _show_people(self, roster):
+        for child in self.people_box.winfo_children():
+            child.destroy()
+        for i, entry in enumerate(p for p in roster.split(", ") if p):
+            name, _, peer = entry.rpartition(" (")
+            peer = peer.rstrip(")")
+            tags = [t for t, on in (("host", i == 0), ("you", peer == self.me)) if on]
+            row = tk.Frame(self.people_box, bg=PANEL)
+            row.pack(anchor="w")
+            dot = tk.Canvas(row, width=8, height=8, bg=PANEL, highlightthickness=0)
+            dot.create_oval(0, 0, 7, 7, fill=GOOD, outline=GOOD)
+            dot.pack(side="left", padx=(0, 6))
+            self._label(row, name or entry, 10, TEXT, bold=True).pack(side="left")
+            if tags:
+                self._label(row, "  " + ", ".join(tags), 9, DIM).pack(side="left")
 
     def _set_status(self, text, color):
         self.status.configure(text=text)
@@ -296,6 +359,10 @@ class App(object):
         if self.task is not None and self.loop is not None:
             self.loop.call_soon_threadsafe(self.task.cancel)
             self.thread.join(5)
+        self.asks.clear()
+        self.ask_panel.pack_forget()
+        self.set_label.pack_forget()
+        self._show_people("")
         self.session_view.pack_forget()
         self.start_view.pack(fill="both", expand=True)
 
