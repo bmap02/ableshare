@@ -49,7 +49,8 @@ moving things, saving and reopening. Duplicated tracks get fresh IDs.
 ## Requirements
 
 - Windows 10/11, Ableton Live 12 (tested with 12.1)
-- Python 3.11 or newer on each PC ([python.org](https://www.python.org/downloads/)), with "Add to PATH" ticked
+- Only when running from source: Python 3.11 or newer ([python.org](https://www.python.org/downloads/)), with
+  "Add to PATH" ticked. AbleShare.exe needs nothing else.
 
 ## Install
 
@@ -61,7 +62,7 @@ moving things, saving and reopening. Duplicated tracks get fresh IDs.
 2. Double-click it. It puts the Remote Script in Live's User Library (and updates it whenever a newer exe runs),
    then opens the AbleShare window: pick **Host a session** or **Join a session**, enter your name (and the invite to
    join). The host gets a **Copy** button for the invite and a popup for each person who wants to join.
-3. Restart Live and pick **AbleShare** under **Settings → Link, Tempo & MIDI → Control Surface** (Input/Output: None).
+3. Set up Live once: see [Set up in Ableton](#set-up-in-ableton).
 
 The terminal commands below (`host`, `join`, `install`) are for running from source.
 
@@ -83,12 +84,46 @@ cmd /c mklink /J "$env:USERPROFILE\Documents\Ableton\User Library\Remote Scripts
 Get-ChildItem "$env:USERPROFILE\Documents\Ableton\User Library\Remote Scripts\AbleShare"   # should list surface.py etc.
 ```
 
-Then in Live: **Settings → Link, Tempo & MIDI → Control Surface → AbleShare** (Input/Output: None).
-Restart Live after updating AbleShare so it loads the new script.
+Then set up Live: see [Set up in Ableton](#set-up-in-ableton).
+
+## Set up in Ableton
+
+Do this once on every PC, after AbleShare.exe has run once (or after linking the script, from source).
+
+1. **Restart Live** (quit it fully). Live only looks for control surfaces when it starts.
+2. Open **Settings** (`Ctrl+,`) → **Link, Tempo & MIDI**.
+3. In the first free **Control Surface** row, pick **AbleShare**. Leave its **Input** and **Output** on **None**.
+4. Close Settings. Live remembers this, so it's on in every set from now on.
+
+**Check it works:** start hosting or joining in AbleShare. Its window (or terminal) shows
+`Live connected (… script 0.6.x, Live 12.x)` within a few seconds.
+
+**Before every session:**
+- **Everyone opens the same set.** AbleShare matches tracks by IDs it stores inside the set, so each friend needs a
+  copy of the host's saved set, not their own version of it. The host uses **File → Collect All and Save** (so the
+  samples are inside the project folder), zips the project folder and sends it; friends unzip it and open the `.als`.
+  (A later version will send the set automatically when someone joins.)
+- **Make changes only while connected.** Anything changed while someone is not in the session makes the sets differ.
+- **Save now and then** (`Ctrl+S`), on every PC, so new tracks keep their IDs if someone reopens the set.
+
+**Updating:** after a new AbleShare.exe (or a `git pull`), restart Live so it loads the new script; the version in
+`Live connected (… script …)` should match.
+
+**If AbleShare isn't in the Control Surface list:**
+- Restart Live fully, then look again.
+- Check where Live's User Library is (**Settings → Library → Location of User Library**). AbleShare.exe installs into
+  that one; from source, link the script into that folder's `Remote Scripts`.
+- Live's log says what happened: `%APPDATA%\Ableton\Live 12.x\Preferences\Log.txt`, lines with `AbleShare:`.
 
 ## Use
 
-### Two PCs (current phase)
+### Two PCs with AbleShare.exe
+1. Both: set up Live ([Set up in Ableton](#set-up-in-ableton)) and open the same set.
+2. **Host**: open AbleShare, pick **Host a session**, click **Start hosting**, then **Copy** the invite and send it.
+3. **Guest**: open AbleShare, pick **Join a session**, paste the invite, click **Connect to host**.
+4. **Host**: click **Yes** when asked whether to let them in.
+
+### Two PCs from source
 1. **Host**: save the set. Copy the `.als` and its samples to the guest's PC; both open it in Live.
    (Phase 6 will send the set automatically.)
 2. **Host**:
