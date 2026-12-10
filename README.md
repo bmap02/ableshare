@@ -36,7 +36,8 @@ host's own PC is the server, no account needed. No audio is streamed; everyone h
 **Tracks and devices**
 - ✅ Adding, deleting and renaming tracks
 - ✅ Adding, deleting and reordering devices: Live's own, plug-ins (VST) and Max for Live
-- ✅ Device knobs and parameters
+- ✅ Device knobs and parameters: Live's own devices and smaller plug-ins
+- 🔜 Knobs of big plug-ins like Serum or Vital (Live hides them from scripts unless added with **Configure**)
 - ✅ A device a friend doesn't have is reported, not silently skipped
 - 🔜 Full plug-in presets (e.g. a whole Serum patch); today only the parameters Live shows travel
 - 🔜 Racks (chains inside Instrument/Effect/Drum Racks)

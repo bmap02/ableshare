@@ -243,6 +243,53 @@ Ops:
 - The host validates every op, never trusts sequence numbers or authorship sent by peers, and limits each peer to
   200 ops per second.
 
+## Planned features
+
+Not built yet. What Live's API allows for each, and the plan. The README's Features list shows the user-facing status.
+
+### Tweaking shared plug-ins (VST knobs)
+- **Today:** a plug-in's knobs sync live as `param.set` only if Live exposes them to scripts. Plug-ins with few
+  parameters expose them all; some big synths expose **none** until the user adds knobs with the device's **Configure**
+  button. Measured in our own sessions (parameters Live exposed): Serum 2 and Vital 1 each (just on/off), OTT 20,
+  kHs effects 6-8. Which plug-ins expose what depends on the plug-in, so this is checked per plug-in, not assumed.
+- **Problems to fix:** `param.set` names a parameter by its **index**, so if two people configured different knobs,
+  the same index is a different knob on each PC. The watcher reads a device's parameter list once, so knobs added
+  later with Configure aren't watched until the track is rebuilt. No script can press Configure on a friend's PC.
+- **Plan:**
+  1. Send plug-in parameters by **name** (`original_name`) as well as index; apply by name, and skip (and report)
+     a knob the friend's copy doesn't expose instead of turning the wrong one.
+  2. Listen for a device's `parameters` list changing (Configure) and rebuild that device, so newly configured
+     knobs sync from then on.
+  3. Presets (below) carry the full state, including knobs Live never exposes and the Configure list itself.
+
+### Plug-in presets (full plug-in state)
+- **Why:** many settings (a whole Serum patch, wavetables, internal modulation) are never exposed as parameters.
+- **Plan (Phase 6):** when someone saves (`Ctrl+S`), save each plug-in they touched as a Live device preset, send
+  the file like a sample (by hash), and send `device.preset`; the receiver loads it through Live's browser, waiting
+  for Live to index the new file (it can take several seconds) and keeping other edits flowing meanwhile. A friend
+  without the plug-in gets the usual "not installed" report.
+
+### Group tracks
+- **Limit:** Live's API can read groups (`is_foldable`, `is_grouped`, `group_track`, `fold_state`) but has no way to
+  create one or move tracks into or out of one; grouping is a UI-only action (Ctrl+G).
+- **Today:** a peer's new group is reported to its author as not applied; tracks inside it keep syncing. Groups that
+  are already in the set when it's shared work normally (the group track's mixer and name sync like any track).
+- **Plan:**
+  1. Phase 6: groups arrive with the set when it's re-shared after a save (the set file carries them).
+  2. Duplicating an existing group can sync now: `Song.duplicate_track` copies a group with its contents.
+  3. Routing a track's output into a group can sync, finding the group by ID (its name is numbered differently on
+     each PC, e.g. "12-Group").
+  4. Possible opt-in experiment: select the track through the API and send Ctrl+G to Live. Risky: Live must be the
+     focused window on the friend's PC (or the keypress goes elsewhere), only one track can be selected through the
+     API, and it takes over a friend's keyboard while they work. Not a default.
+
+### Automation
+- **Today:** parameters moved by playing automation are ignored, so playback is never sent as edits.
+- **Clip envelopes:** readable and writable through the clip's automation envelopes, but Live offers no change
+  listener, so the envelope of the clip being edited would be polled (e.g. twice a second) and sent as a whole
+  envelope per parameter.
+- **Arrangement automation:** needs research on what Live 12.1's API exposes before promising anything.
+
 ## Phase notes
 
 **Phase 1 — skeleton.** Companion listens on a random local port with a per-launch token in
