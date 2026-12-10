@@ -6,15 +6,44 @@ host's own PC is the server, no account needed. No audio is streamed; everyone h
 > **Work in progress.** Tracks, devices, knobs, MIDI and audio clips and samples sync, tested with a friend across two
 > networks. Sending the whole set when someone joins, and plug-in presets, are next. See [Progress](#progress).
 
-## What syncs
+## Features
 
-| Syncs | Not yet |
-|---|---|
-| Tempo · track mute, volume, pan, name | Track order (Live can't move tracks from a script: you're told the order) |
-| Device parameters · adding, removing, reordering devices (Live's own, plug-ins, Max for Live) | Plug-in presets (only the parameters Live shows) |
-| MIDI clips and notes, Session and Arrangement | Racks' chains · group tracks |
-| Audio clips with their samples (the file is sent automatically) | Samples inside Simpler / Drum Rack |
-| Clip settings: loop, markers, warp, gain, pitch, colour | Undo per person (Ctrl+Z undoes friends' edits too) |
+✅ works · 🔜 planned · ❌ not possible from a Live script
+
+**Sessions**
+- ✅ Host or join from a simple window: copy the invite, friends paste it
+- ✅ The host approves each person who wants to join
+- ✅ Works across the internet, direct between PCs when possible (relayed otherwise), up to ~5 friends
+- ✅ No account, no server to rent, free
+- 🔜 Who's online, chat, connection quality
+
+**Mixer and song**
+- ✅ Tempo
+- ✅ Track volume, pan, mute and name
+- ✅ Solo stays your own, so soloing to listen never mutes your friends
+- ❌ Track order: Live doesn't let scripts move tracks, so AbleShare tells you which order to drag them into
+
+**Tracks and devices**
+- ✅ Adding, deleting and renaming tracks
+- ✅ Adding, deleting and reordering devices: Live's own, plug-ins (VST) and Max for Live
+- ✅ Device knobs and parameters
+- ✅ A device a friend doesn't have is reported, not silently skipped
+- 🔜 Full plug-in presets (e.g. a whole Serum patch); today only the parameters Live shows travel
+- 🔜 Racks (chains inside Instrument/Effect/Drum Racks)
+- ❌ Creating group tracks
+
+**Clips and samples**
+- ✅ MIDI clips and notes, in Session and Arrangement
+- ✅ Audio clips, with their samples sent to friends automatically
+- ✅ Moving, trimming and recording clips
+- ✅ Clip settings: loop, start/end, warp, gain, pitch, mute, colour
+- 🔜 Samples inside Simpler and Drum Rack
+- 🔜 Warp markers, clip launch settings, automation
+
+**Coming next**
+- 🔜 Joining mid-session: the host's set and samples sent to you automatically
+- 🔜 Repairing sets that drift apart
+- 🔜 Undo that only undoes your own edits (today Ctrl+Z can undo a friend's edit too)
 
 ## Get started
 
