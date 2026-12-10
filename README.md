@@ -71,9 +71,12 @@ If the host closes AbleShare, the session ends for everyone.
 
 ## Set up Ableton (once)
 
-1. Quit Live fully and open it again (Live only looks for new control surfaces when it starts).
-2. **Settings** (`Ctrl+,`) → **Link, Tempo & MIDI**.
-3. In a free **Control Surface** row pick **AbleShare**, with **Input** and **Output** on **None**.
+1. **Open AbleShare.exe once first.** Opening it is what installs AbleShare's part into Live; you can close it again
+   right away.
+2. **Then quit Live fully and open it again.** Live only looks for new control surfaces when it starts, so a Live
+   that was already open won't see AbleShare yet.
+3. **Settings** (`Ctrl+,`) → **Link, Tempo & MIDI**.
+4. In a free **Control Surface** row pick **AbleShare**, with **Input** and **Output** on **None**.
 
 That's it for every set from now on. When you start a session, AbleShare shows `Live connected`.
 
