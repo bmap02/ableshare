@@ -59,11 +59,14 @@ cd ableshare
 python -m pip install -r requirements.txt
 ```
 
-Make Live see the Remote Script by linking it into your User Library (adjust the path if your User Library is
-elsewhere):
+Make Live see the Remote Script by linking it into your User Library. Run this from inside the `ableshare` folder,
+in a normal (not Administrator) PowerShell, which starts in `C:\Windows\System32` and would link to nothing. Check
+the User Library's location in Live (Settings → Library) and adjust the path if it is elsewhere, e.g. in OneDrive:
 
 ```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\Documents\Ableton\User Library\Remote Scripts"
 cmd /c mklink /J "$env:USERPROFILE\Documents\Ableton\User Library\Remote Scripts\AbleShare" "$PWD\remote_script\AbleShare"
+Get-ChildItem "$env:USERPROFILE\Documents\Ableton\User Library\Remote Scripts\AbleShare"   # should list surface.py etc.
 ```
 
 Then in Live: **Settings → Link, Tempo & MIDI → Control Surface → AbleShare** (Input/Output: None).
@@ -256,7 +259,7 @@ Ops:
 | 1 | Skeleton: Remote Script ↔ companion over authenticated TCP, fake-Live test harness | ✅ built, tested in Live |
 | 2 | Watching + echo guard: tempo, volume/pan/mute, device parameters, MIDI notes | ✅ built, tested in Live |
 | 3 | Stable IDs surviving reordering, save and reload; peer-prefixed IDs | ✅ built, tested in Live |
-| 4 | Two PCs syncing: host sequencer, conflict rules, iroh, join approval | ✅ built, tested in Live with the test guest; cross-network test pending |
+| 4 | Two PCs syncing: host sequencer, conflict rules, iroh, join approval | ✅ built, tested in Live, including with a friend on another network (2026-12-09) |
 | 5 | Structural ops: create/delete/rename tracks, devices and clips | ✅ built, tested in Live with the test guest |
 | 6 | Samples and files: file transfer (done), audio clips (built), joining with the set and samples, plug-in presets | 🔶 file transfer tested in use (a 2.5 MB sample went friend → host → friend, 0.8 s per leg on one PC); audio clips, clip settings, recording and edge drags tested in Live with the test guest; joining and plug-in presets to do |
 | 7 | Drift repair: per-track hashes, host resends a track on mismatch | ⏳ |
