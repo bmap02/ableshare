@@ -64,7 +64,9 @@ async def send_file(chan, files, digest):
     started = time.monotonic()
     try:
         await chan.send_file({"hash": digest, "name": os.path.basename(path), "size": size}, path)
-        log.info("sent %s (%s) to %s in %.1f s", os.path.basename(path), mb(size), chan.remote, time.monotonic() - started)
+        took = time.monotonic() - started
+        log.info("sent %s (%s) to %s in %.1f s (%.1f MB/s)", os.path.basename(path), mb(size), chan.remote, took,
+                 size / 1048576.0 / max(took, 1e-3))
     except Exception as e:
         log.warning("could not send %s to %s: %s", os.path.basename(path), chan.remote, e)
 
@@ -150,6 +152,7 @@ class Member(object):
         self.limit = RateLimit()
         self.heard = time.monotonic()
         self.dropped = 0
+        self.route = None
 
 
 class Host(object):
@@ -291,6 +294,9 @@ class Host(object):
                     self.owners.get(msg.get("hash"), set()).discard(member.peer)
                 elif kind == "ping":
                     chan.send({"type": "pong", "t": msg.get("t")})
+                    if member is not None and chan.route() != member.route:
+                        member.route = chan.route()
+                        log.info("connection to %s: %s", member.name, member.route)
         except asyncio.TimeoutError:
             log.info("%s went silent", member.name if member else chan.remote)
         except Exception as e:

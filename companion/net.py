@@ -5,6 +5,7 @@ link). A Channel hides iroh behind send()/recv() so the session logic can be tes
 """
 
 import asyncio
+import ctypes
 import json
 import logging
 
@@ -16,6 +17,19 @@ MAX_QUEUED = 10000  # messages waiting to go out to one peer; beyond this the pe
 FILE_CHUNK = 256 << 10  # files travel on their own one-way streams, in pieces of this size
 
 log = logging.getLogger("ableshare.net")
+
+
+def _copy_in_one_go(self, value):
+    """iroh's generated Python binding copies bytes into Rust one byte at a time in a Python loop: ~3 MB/s at full
+    CPU, stalling the event loop while it runs. This copies them with one memmove."""
+    with self._reserve(len(value)):
+        if value:
+            ctypes.memmove(ctypes.cast(self.rbuf.data, ctypes.c_void_p).value + self.rbuf.len, bytes(value), len(value))
+
+
+_Builder = getattr(getattr(iroh, "iroh_ffi", None), "_UniffiRustBufferBuilder", None)
+if _Builder is not None and hasattr(_Builder, "_reserve"):  # shortcut: patches iroh 1.2.0's binding; recheck on upgrade
+    _Builder.write = _copy_in_one_go
 
 
 def encode(msg):
