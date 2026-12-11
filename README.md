@@ -13,8 +13,9 @@
 Edit one Ableton Live 12 set together with friends, each in your own Live, in real time. Free and peer to peer: the
 host's own PC is the server, no account needed. No audio is streamed; everyone hears their own Live (talk on Discord).
 
-> **Work in progress.** Tracks, devices, knobs, MIDI and audio clips and samples sync, tested with a friend across two
-> networks. Sending the whole set when someone joins, and plug-in presets, are next. See [Progress](#progress).
+> **Work in progress.** Tracks, devices, plug-in knobs, MIDI and audio clips and samples sync, tested with a friend
+> across two networks, and a friend who joins without the set gets it sent. Full plug-in presets are next. See
+> [Progress](#progress).
 
 ## Features
 
@@ -25,6 +26,9 @@ host's own PC is the server, no account needed. No audio is streamed; everyone h
 - ✅ The host approves each person who wants to join
 - ✅ Works across the internet, direct between PCs when possible (relayed otherwise), up to ~5 friends
 - ✅ No account, no server to rent, free
+- ✅ Joining without the set: the host's set and its samples are sent to you and opened in Live
+- ✅ Updates itself: when a new version is out, AbleShare offers it when it opens
+- ✅ Uninstall from the window
 - 🔜 Who's online, chat, connection quality
 
 **Mixer and song**
@@ -36,10 +40,13 @@ host's own PC is the server, no account needed. No audio is streamed; everyone h
 **Tracks and devices**
 - ✅ Adding, deleting and renaming tracks
 - ✅ Adding, deleting and reordering devices: Live's own, plug-ins (VST) and Max for Live
-- ✅ Device knobs and parameters: Live's own devices and smaller plug-ins
-- 🔜 Knobs of big plug-ins like Serum or Vital (Live hides them from scripts unless added with **Configure**)
+- ✅ Device knobs and parameters: Live's own devices and plug-ins (tested with Serum, OTT and Kilohearts), matched
+  by name, so each lands on the right knob even when your plug-ins list their knobs in a different order
+- ✅ Knobs of big plug-ins like Serum 2 or Vital once you add them with **Configure** (Live hides the rest from
+  scripts); a knob a friend's copy doesn't show is reported, never swapped for another
 - ✅ A device a friend doesn't have is reported, not silently skipped
-- 🔜 Full plug-in presets (e.g. a whole Serum patch); today only the parameters Live shows travel
+- 🔜 Full plug-in presets on save: LFO shapes, mod matrix routings, wavetables (e.g. a whole Serum patch); today
+  only the knobs Live shows travel live
 - 🔜 Racks (chains inside Instrument/Effect/Drum Racks)
 - ❌ Creating group tracks
 
@@ -52,7 +59,6 @@ host's own PC is the server, no account needed. No audio is streamed; everyone h
 - 🔜 Warp markers, clip launch settings, automation
 
 **Coming next**
-- 🔜 Joining mid-session: the host's set and samples sent to you automatically
 - 🔜 Repairing sets that drift apart
 - 🔜 Undo that only undoes your own edits (today Ctrl+Z can undo a friend's edit too)
 
@@ -102,6 +108,7 @@ AbleShare's settings and logs, and the exe; received samples stay in `Documents\
 | AbleShare never says `Live connected` | Check AbleShare is picked as a Control Surface, and the set is open. |
 | A friend can't connect | Send the invite from the current session (it changes each time you host). Allow AbleShare through the firewall if Windows asks. |
 | A downloaded set opens with missing samples | In Live, locate one of them in the set's `Samples` folder (Live's File Manager, or hot-swap the sample): Live then finds the rest. |
+| A knob didn't move on a friend's PC | Their plug-in doesn't show that knob to Live: they add it with the plug-in's **Configure** button in Live. The Activity of whoever turned it says so. |
 | An edit didn't arrive | The window's Activity shows why, e.g. a plug-in your friend doesn't have. Make sure you both opened the same set. |
 | Something else | Live's log: `%APPDATA%\Ableton\Live 12.x\Preferences\Log.txt` (lines with `AbleShare:`) and `%APPDATA%\AbleShare\companion.log`. |
 
@@ -114,10 +121,10 @@ Received samples are saved in `Documents\AbleShare\Samples`; **Collect All and S
 | 1–3 | Live link, watching edits without echoes, IDs that survive saving | ✅ tested in Live |
 | 4 | Two PCs: host, invites, approval, conflict rules | ✅ tested with a friend across networks |
 | 5 | Adding, removing, renaming and moving tracks, devices and clips | ✅ tested in Live |
-| 6 | Samples and audio clips ✅ · sending the set when someone joins ✅ · plug-in presets ⏳ | 🔶 in progress |
+| 6 | Samples and audio clips ✅ · sending the set when someone joins ✅ · plug-in knobs by name ✅ · plug-in presets ⏳ | 🔶 in progress |
 | 7 | Repairing sets that drift apart | ⏳ |
 | 8 | Undo that only undoes your own edits | ⏳ |
-| 9 | App window and installer ✅ · who's online, chat ⏳ | 🔶 in progress |
+| 9 | App window, updates and uninstall ✅ · who's online, chat ⏳ | 🔶 in progress |
 
 Details per phase: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#phase-notes).
 
