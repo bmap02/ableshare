@@ -91,6 +91,12 @@ def user_driven(param):
         return True
 
 
+def param_name(param):
+    """A knob's name as the plug-in or device gives it (original_name survives a rack's renamed macros). Positions
+    differ between PCs, because each picks a plug-in's knobs with Configure; names don't."""
+    return str(getattr(param, "original_name", None) or param.name)
+
+
 def same(a, b):
     """Live hands out a new Python wrapper on every read; == compares the underlying object."""
     try:
@@ -276,6 +282,25 @@ class DeviceEntry(object):
         self.id, self.obj, self.track = did, obj, tid
         self.name = str(obj.name)
         self.params = [r(p.value) for p in obj.parameters]
+        self.names = [param_name(p) for p in obj.parameters]
+
+    def knob(self, op):
+        """The index here of the knob a param.set means: by name when it has one (the sender's index may be another
+        knob here), else by index. Raises Bad when this device doesn't show that knob."""
+        name, index = op.get("name"), op.get("index")
+        if name is not None:
+            if isinstance(index, int) and 0 <= index < len(self.names) and self.names[index] == name:
+                return index
+            if name not in self.names:  # plug-ins rename knobs after loading, and Live says nothing: read them again
+                self.names = [param_name(p) for p in self.obj.parameters]
+                if len(self.names) != len(self.params):
+                    self.params = [r(p.value) for p in self.obj.parameters]
+            if name in self.names:
+                return self.names.index(name)
+            raise Bad("%s doesn't show the knob %r here: pick it with Configure in Live" % (self.name, name))
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(self.params):
+            raise Bad("no parameter %r on %s" % (index, self.id))
+        return index
 
 
 def moved(before, after):
@@ -327,6 +352,9 @@ class TrackEntry(object):
             old = find(prev.devices, obj) if prev else None
             if old is not None:
                 taken.add(old.id)
+                names = [param_name(p) for p in obj.parameters]
+                if names != old.names:  # Configure changed which knobs Live shows: read the new list
+                    old.params, old.names = [r(p.value) for p in obj.parameters], names
                 entries.append(old)
                 continue
             expected = find_expected(expect, obj)

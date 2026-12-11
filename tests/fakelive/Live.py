@@ -85,7 +85,7 @@ class DeviceParameter(_Obj):
 
 class Device(_Obj):
     get_data = set_data = None  # not offered on devices
-    _watched = ("name",)
+    _watched = ("name", "parameters")  # parameters: the knob list changes when a plug-in's Configure is used
 
     def __init__(self, name="Device", parameters=None, class_name="FakeDevice"):
         _Obj.__init__(self)

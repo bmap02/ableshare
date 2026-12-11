@@ -29,7 +29,8 @@ HELP = """commands:
   ids                          IDs seen so far (copy them into the commands below)
   tempo <bpm>                  set the tempo
   vol <track> <0..1>           track volume          pan <track> <-1..1>    track pan
-  mute <track> on|off          track mute            param <device> <index> <value>
+  mute <track> on|off          track mute
+  param <device> <index or knob name> <value>   turn a device knob, e.g. param <device> Filter Cutoff 0.8
   sweep <track> [seconds]      move a track's volume smoothly (default 3 s, 10 edits per second)
   newtrack midi|audio [name]   add a track (at the end)        deltrack <track>
   newdevice <track> [native|plugin|max] <Name>
@@ -61,7 +62,7 @@ def describe(op):
     elif kind == "mixer.set":
         what = "%s %s = %s" % (op.get("track"), op.get("param"), op.get("value"))
     elif kind == "param.set":
-        what = "%s param %s = %s" % (op.get("device"), op.get("index"), op.get("value"))
+        what = "%s param %s = %s" % (op.get("device"), op.get("name") or op.get("index"), op.get("value"))
     elif kind == "notes.edit":
         what = "%s notes +%d ~%d -%d" % (op.get("clip"), len(op.get("add") or []), len(op.get("modify") or []),
                                         len(op.get("remove") or []))
@@ -129,12 +130,11 @@ def parse(line, new_id=lambda: "test.%s" % secrets.token_hex(3), last_track=None
         return [{"op": "mixer.set", "track": args[0], "param": "volume" if cmd == "vol" else "pan", "value": num(args[1])}]
     if cmd == "mute" and len(args) == 2 and args[1].lower() in ("on", "off"):
         return [{"op": "track.set", "track": args[0], "prop": "mute", "value": args[1].lower() == "on"}]
-    if cmd == "param" and len(args) == 3:
-        try:
-            index = int(args[1])
-        except ValueError:
-            raise ValueError("parameter index must be a whole number")
-        return [{"op": "param.set", "device": args[0], "index": index, "value": num(args[2])}]
+    if cmd == "param" and len(args) >= 3:
+        knob = " ".join(args[1:-1])
+        if knob.isdigit():
+            return [{"op": "param.set", "device": args[0], "index": int(knob), "value": num(args[-1])}]
+        return [{"op": "param.set", "device": args[0], "index": 0, "name": knob, "value": num(args[-1])}]  # by name
     if cmd == "newtrack" and args and args[0] in ("midi", "audio"):
         return [{"op": "track.create", "id": new_id(), "kind": args[0], "after": last_track or "end",
                  "name": " ".join(args[1:]) or "Test " + args[0]}]
@@ -257,7 +257,7 @@ class TestGuest(object):
         if op.get("track"):
             self.tracks.add(op["track"])
         if kind == "param.set":
-            self.devices.setdefault(op.get("device"), set()).add(op.get("index"))
+            self.devices.setdefault(op.get("device"), set()).add(str(op.get("name") or op.get("index")))
         elif kind == "notes.edit" or kind == "clip.set":
             self.clips.add(op.get("clip"))
         elif kind == "device.set":

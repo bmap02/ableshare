@@ -111,12 +111,12 @@ class LocalEdits(SyncTest):
 
     def test_device_parameter(self):
         self.track.devices[0].parameters[1].value = 0.75
-        self.assertEqual(self.tick(), [{"op": "param.set", "device": self.did(0, 0), "index": 1, "value": 0.75}])
+        self.assertEqual(self.tick(), [{"op": "param.set", "device": self.did(0, 0), "index": 1, "name": "Cutoff", "value": 0.75}])
 
     def test_many_changes_to_one_key_in_a_tick_send_one_op(self):
         for v in (0.1, 0.2, 0.3, 0.4):
             self.track.devices[0].parameters[1].value = v
-        self.assertEqual(self.tick(), [{"op": "param.set", "device": self.did(0, 0), "index": 1, "value": 0.4}])
+        self.assertEqual(self.tick(), [{"op": "param.set", "device": self.did(0, 0), "index": 1, "name": "Cutoff", "value": 0.4}])
 
     def test_notes_add_modify_remove_in_session_clip(self):
         clip = self.track.clip_slots[0].clip
@@ -148,14 +148,14 @@ class LocalEdits(SyncTest):
         self.assertEqual(self.tick(), [])
         cutoff.is_enabled, mode.automation_state = True, 0
         cutoff.value = 0.1  # a real edit later is still reported
-        self.assertEqual(self.tick(), [{"op": "param.set", "device": self.did(0, 0), "index": 1, "value": 0.1}])
+        self.assertEqual(self.tick(), [{"op": "param.set", "device": self.did(0, 0), "index": 1, "name": "Cutoff", "value": 0.1}])
 
     def test_new_device_is_reported_then_watched(self):
         self.track.devices = self.track.devices + [Live.Device("Delay", [Live.DeviceParameter("Feedback", 0.3)])]
         [op] = self.tick()
         self.assertEqual((op["op"], op["class"], op["params"]), ("device.insert", "Delay", [0.3]))
         self.track.devices[1].parameters[0].value = 0.6
-        self.assertEqual(self.tick(), [{"op": "param.set", "device": self.did(0, 1), "index": 0, "value": 0.6}])
+        self.assertEqual(self.tick(), [{"op": "param.set", "device": self.did(0, 1), "index": 0, "name": "Feedback", "value": 0.6}])
 
     def test_new_clip_is_reported_then_watched(self):
         clip = Live.MidiClip("New")
@@ -172,6 +172,41 @@ class LocalEdits(SyncTest):
         self.track.devices = list(self.track.devices)  # same devices, structure notification
         self.tick()
         self.assertEqual(param.listener_count(), before)
+
+
+class PluginKnobs(SyncTest):
+    """Each PC picks a plug-in's knobs with Configure, so the same knob can sit at another position: knobs go by name."""
+
+    def test_a_knob_at_another_position_here_is_found_by_name(self):
+        self.assert_no_echo([{"op": "param.set", "device": self.did(0, 0), "index": 2, "name": "Cutoff", "value": 0.9}])
+        self.assertEqual([p.value for p in self.track.devices[0].parameters], [1.0, 0.9, 1.0])  # Mode untouched
+
+    def test_a_knob_this_pc_doesnt_show_is_reported_and_no_other_knob_turns(self):
+        self.tick([{"op": "param.set", "device": self.did(0, 0), "index": 1, "name": "Resonance", "value": 0.9}])
+        [issue] = self.applier.issues
+        self.assertIn("Configure", issue["error"])
+        self.assertEqual([p.value for p in self.track.devices[0].parameters], [1.0, 0.5, 1.0])
+
+    def test_a_knob_the_plugin_renamed_after_loading_is_still_found(self):  # seen with Serum: Live says nothing
+        self.track.devices[0].parameters[1].name = "A Octave"
+        self.assert_no_echo([{"op": "param.set", "device": self.did(0, 0), "index": 0, "name": "A Octave", "value": 0.2}])
+        self.assertEqual(self.track.devices[0].parameters[1].value, 0.2)
+
+    def test_knobs_added_with_configure_are_watched_from_then_on(self):
+        device = self.track.devices[0]
+        device.parameters = list(device.parameters) + [Live.DeviceParameter("Resonance", 0.2)]
+        self.assertEqual(self.tick(), [])  # the new knob list is read, not reported as an edit
+        device.parameters[3].value = 0.6
+        self.assertEqual(self.tick(), [{"op": "param.set", "device": self.did(0, 0), "index": 3, "name": "Resonance",
+                                        "value": 0.6}])
+        self.assert_no_echo([{"op": "param.set", "device": self.did(0, 0), "index": 9, "name": "Resonance", "value": 0.1}])
+        self.assertEqual(device.parameters[3].value, 0.1)
+
+    def test_the_same_knob_conflicts_with_itself_whatever_its_position(self):
+        from AbleShare.rules import edit_keys
+        here = {"op": "param.set", "device": "d", "index": 1, "name": "Cutoff", "value": 0}
+        self.assertEqual(edit_keys(here), edit_keys(dict(here, index=7)))
+        self.assertNotEqual(edit_keys(here), edit_keys(dict(here, name="Mode")))
 
 
 class RemoteEditsDoNotEcho(SyncTest):

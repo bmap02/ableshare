@@ -55,7 +55,7 @@ class StableIds(SyncTest):
         self.assertEqual(self.did(0, 1), synth_id)
         self.assertNotEqual(self.did(0, 0), synth_id)
         synth.parameters[1].value = 0.9
-        self.assertEqual(self.tick(), [{"op": "param.set", "device": synth_id, "index": 1, "value": 0.9}])
+        self.assertEqual(self.tick(), [{"op": "param.set", "device": synth_id, "index": 1, "name": "Cutoff", "value": 0.9}])
         self.track.devices = [synth, eq]
         self.tick()
         self.assertEqual(self.did(0, 0), synth_id)

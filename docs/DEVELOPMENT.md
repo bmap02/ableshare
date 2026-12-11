@@ -252,15 +252,16 @@ Not built yet. What Live's API allows for each, and the plan. The README's Featu
   parameters expose them all; some big synths expose **none** until the user adds knobs with the device's **Configure**
   button. Measured in our own sessions (parameters Live exposed): Serum 2 and Vital 1 each (just on/off), OTT 20,
   kHs effects 6-8. Which plug-ins expose what depends on the plug-in, so this is checked per plug-in, not assumed.
-- **Problems to fix:** `param.set` names a parameter by its **index**, so if two people configured different knobs,
-  the same index is a different knob on each PC. The watcher reads a device's parameter list once, so knobs added
-  later with Configure aren't watched until the track is rebuilt. No script can press Configure on a friend's PC.
-- **Plan:**
-  1. Send plug-in parameters by **name** (`original_name`) as well as index; apply by name, and skip (and report)
-     a knob the friend's copy doesn't expose instead of turning the wrong one.
-  2. Listen for a device's `parameters` list changing (Configure) and rebuild that device, so newly configured
-     knobs sync from then on.
-  3. Presets (below) carry the full state, including knobs Live never exposes and the Configure list itself.
+- **By name:** `param.set` carries the knob's `name` (`original_name`, else `name`) as well as its index,
+  because each PC picks a plug-in's knobs with Configure and the same knob can sit at another position. The
+  receiver uses the index only if the knob there has that name, else finds it by name; a knob its copy doesn't show
+  is reported to the author ("pick it with Configure in Live") instead of turning another one. Conflict keys use the
+  name too, so the same knob conflicts with itself at any position. `device.insert` sends `names` beside `params`
+  and the receiver sets each knob by name. Ops from older versions (no name) still go by index.
+- **Configure:** the watcher listens to each device's `parameters` list; a change rebuilds the track, which re-reads
+  that device's knob list, so newly configured knobs sync from then on (the change itself isn't sent). No script can
+  press Configure on a friend's PC: both pick the knobs they want to share.
+- **Next:** presets (below) carry the full state, including knobs Live never exposes and the Configure list itself.
 
 ### Sending the set (Phase 6)
 - **When:** the host's welcome carries the name and track IDs of its open set (the Remote Script puts the open set's
@@ -294,10 +295,16 @@ Not built yet. What Live's API allows for each, and the plan. The README's Featu
 
 ### Plug-in presets (full plug-in state)
 - **Why:** many settings (a whole Serum patch, wavetables, internal modulation) are never exposed as parameters.
-- **Plan (Phase 6):** when someone saves (`Ctrl+S`), save each plug-in they touched as a Live device preset, send
-  the file like a sample (by hash), and send `device.preset`; the receiver loads it through Live's browser, waiting
-  for Live to index the new file (it can take several seconds) and keeping other edits flowing meanwhile. A friend
-  without the plug-in gets the usual "not installed" report.
+- **Limit:** Live's API can't save or load a plug-in's state, but the saved `.als` holds each plug-in's full state
+  (VST3: `ProcessorState` and `ControllerState`; VST2: `Buffer`).
+- **Plan (Phase 6):** when someone saves (`Ctrl+S`), the companion reads the `.als` and takes the state of each
+  plug-in they touched since the last save (selected in Live, or its window opened by them; plug-ins like Serum 2
+  write their state slightly differently on every save, so untouched ones are never sent). A fingerprint that leaves
+  out what changes on every save tells real changes from noise. The state becomes a `.vstpreset` in the User
+  Library, sent by hash like a sample, with `device.preset`; the receiver waits for Live's browser to index the file,
+  selects the plug-in for an instant and loads it (Live loads a preset of the same plug-in into that instance), then
+  waits for the plug-in to settle before watching it again. VST3 first; a friend without the plug-in gets the usual
+  "not installed" report.
 
 ### Group tracks
 - **Limit:** Live's API can read groups (`is_foldable`, `is_grouped`, `group_track`, `fold_state`) but has no way to

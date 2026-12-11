@@ -12,7 +12,7 @@ from collections import deque
 
 import Live
 
-from .model import Bad, ClipEntry, Missing, clip_props, clip_value, number, r, read_props, same
+from .model import Bad, ClipEntry, Missing, clip_props, clip_value, number, param_name, r, read_props, same
 from .rules import filter_incoming
 from .watcher import op_keys
 
@@ -131,6 +131,8 @@ class Applier(object):
                 handler = getattr(self, "op_" + str(op.get("op")).replace(".", "_"), None)
                 if handler is None:
                     raise Bad("unknown op %r" % (op.get("op"),))
+                if op.get("op") == "param.set":  # this PC's position for the knob, so the right one is flushed
+                    op = dict(op, index=self.model.device(op.get("device")).knob(op))
                 self.watcher.flush(op_keys(op))  # a pending local edit to the same thing is sent first...
                 if op.get("op") == "device.move":
                     self.watcher.flush_structure(op.get("track"))
@@ -262,6 +264,9 @@ class Applier(object):
         cls, name, params = text(op.get("class"), "class"), text(op.get("name", "")), op.get("params") or []
         if not isinstance(params, list) or len(params) > 2000:
             raise Bad("params must be a list")
+        names = op.get("names")
+        if isinstance(names, list) and len(names) == len(params):  # the sender's knobs by name: positions differ
+            params = [(str(n), v) for n, v in zip(names, params)]
         after = op.get("after")
         ids = [d.id for d in track.devices]
         index = 0 if after is None else (ids.index(after) + 1 if after in ids else len(ids))
@@ -288,7 +293,14 @@ class Applier(object):
                 obj.name = name
             except Exception:
                 pass  # some devices can't be renamed; the parameters matter more
-        for param, value in zip(obj.parameters, params):
+        if params and isinstance(params[0], tuple):  # (name, value): match each knob by name
+            here = {}
+            for param in obj.parameters:
+                here.setdefault(param_name(param), param)
+            pairs = [(here[n], v) for n, v in params if n in here]
+        else:
+            pairs = zip(obj.parameters, params)
+        for param, value in pairs:
             try:
                 if param.is_enabled and value != r(param.value):
                     param.value = clamp(number(value), param)
@@ -346,6 +358,7 @@ class Applier(object):
             if entry is not None:  # the watcher may have claimed it before the parameters were set
                 entry.name = str(obj.name)
                 entry.params = [r(p.value) for p in obj.parameters]
+                entry.names = [param_name(p) for p in obj.parameters]
         finally:
             claims = self.model.claims.get(track.id, [])
             if did in claims:
@@ -602,9 +615,8 @@ class Applier(object):
         setattr(entry, name, r(param.value))
 
     def op_param_set(self, op):
-        device, index = self.model.device(op.get("device")), op.get("index")
-        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(device.params):
-            raise Bad("no parameter %r on %s" % (index, device.id))
+        device = self.model.device(op.get("device"))
+        index = device.knob(op)
         param = device.obj.parameters[index]
         if not param.is_enabled:
             raise Bad("parameter %d on %s is driven by a macro or modulator" % (index, device.id))

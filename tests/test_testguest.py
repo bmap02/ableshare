@@ -27,6 +27,8 @@ class Commands(unittest.TestCase):
         self.assertEqual(parse("pan abcd.x1 -0.2")[0]["param"], "pan")
         self.assertEqual(parse("mute abcd.x1 on")[0]["value"], True)
         self.assertEqual(parse("param abcd.d1 26 0.8"), [{"op": "param.set", "device": "abcd.d1", "index": 26, "value": 0.8}])
+        self.assertEqual(parse("param abcd.d1 Filter Cutoff 0.8"),
+                         [{"op": "param.set", "device": "abcd.d1", "index": 0, "name": "Filter Cutoff", "value": 0.8}])
         self.assertEqual(parse('raw {"op":"song.set","prop":"tempo","value":90}')[0]["value"], 90)
         self.assertEqual(parse("fight on"), ("fight", True))
         self.assertEqual(parse("sweep abcd.x1"), ("sweep", "abcd.x1", 3.0))
@@ -53,7 +55,7 @@ class Commands(unittest.TestCase):
                          [{"op": "clip.set", "clip": "h.c1", "prop": "name", "value": "Big Drop"}])
 
     def test_bad_input_gives_a_hint(self):
-        for line in ("tempo fast", "vol abcd.x1", "param abcd.d1 x 0.5", "dance", "newtrack group", "newclip t x"):
+        for line in ("tempo fast", "vol abcd.x1", "param abcd.d1 0.5", "param abcd.d1 x y", "dance", "newtrack group", "newclip t x"):
             with self.assertRaises(ValueError):
                 parse(line)
 

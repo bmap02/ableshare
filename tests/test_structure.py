@@ -387,6 +387,16 @@ class RemoteStructure(SyncTest):
         self.assertEqual((app.browser.loads[0][0], self.applier.issues), ("Serum", []))
         self.assertEqual(self.did(0, 0), "peer.d1")  # first in the chain, as asked (this Live has move_device)
 
+    def test_a_new_devices_knobs_are_set_by_name(self):  # the sender's knob order can differ from this PC's
+        self.tick([{"op": "device.insert", "id": "peer.d1", "track": self.tid(0), "after": None, "name": "Auto Filter",
+                    "class": "Auto Filter", "source": "native", "params": [1.0, 0.3, 0.7, 0.4],
+                    "names": ["Device On", "B", "A", "Not here"]}])
+        for _ in range(3):
+            self.tick()
+        new = self.track.devices[0]
+        self.assertEqual([(p.name, p.value) for p in new.parameters], [("Device On", 1.0), ("A", 0.7), ("B", 0.3)])
+        self.assertEqual(self.applier.issues, [])
+
     def test_max_devices_never_go_to_insert_device(self):  # it would make the empty "Max Audio Effect" template
         self.applier.app = app = Live._App()
         app.document = self.song

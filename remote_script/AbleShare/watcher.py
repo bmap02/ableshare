@@ -8,7 +8,7 @@ for a peer is a local edit and becomes create/delete ops. IDs of unchanged objec
 
 import time
 
-from .model import TEMPO_DRIVEN, Model, clip_props, r, user_driven
+from .model import TEMPO_DRIVEN, Model, clip_props, param_name, r, user_driven
 
 EDGE_SETTLE_TICKS = 5  # ~0.5 s without the edges moving
 from .rules import edit_keys
@@ -112,6 +112,7 @@ class Watcher(object):
             listen(tid, slot, "has_clip", self._structure_marker(tid))
         for device in entry.devices:
             listen(tid, device.obj, "name", self._marker(("device", device.id, "name")))
+            self._listen_if_offered(tid, device.obj, "parameters", self._structure_marker(tid))  # Configure
             for i, param in enumerate(device.obj.parameters):
                 listen(tid, param, "value", self._marker(("param", device.id, i)))
         for clip in entry.clips:
@@ -263,7 +264,8 @@ class Watcher(object):
         return {"op": "device.insert", "id": device.id, "track": track.id,
                 "after": track.devices[i - 1].id if i > 0 else None, "name": device.name,
                 "class": getattr(obj, "class_display_name", None) or obj.class_name,
-                "source": device_source(str(obj.class_name)), "params": list(device.params)}
+                "source": device_source(str(obj.class_name)), "params": list(device.params),
+                "names": list(device.names)}
 
     @staticmethod
     def _clip_create(clip):
@@ -341,7 +343,8 @@ class Watcher(object):
             if value != device.params[index]:
                 device.params[index] = value
                 if user_driven(param):
-                    return {"op": "param.set", "device": device.id, "index": index, "value": value}
+                    return {"op": "param.set", "device": device.id, "index": index, "name": param_name(param),
+                            "value": value}
         elif kind == "notes":
             clip = model.clips_by_id.get(key[1])
             if clip is not None:

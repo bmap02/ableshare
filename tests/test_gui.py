@@ -56,6 +56,12 @@ class EditFeed(unittest.TestCase):
                                        {"op": "clip.create", "id": "b", "track": "t", "name": "Kick"}]),
                          [(("move", "Kick"), 'You changed "Kick"')])
 
+    def test_a_knob_is_named_when_the_edit_says_which(self):
+        self.assertEqual(describe_ops([{"op": "param.set", "device": "d", "index": 3, "name": "Cutoff", "value": 1}]),
+                         [(("param", "d", "Cutoff"), 'You turned "Cutoff"')])
+        self.assertEqual(describe_ops([{"op": "param.set", "device": "d", "index": 3, "value": 1}]),
+                         [(("param", "d", 3), "You turned a device knob")])  # from an older AbleShare
+
     def test_a_tempo_that_is_not_a_number_still_reads_as_a_sentence(self):
         self.assertEqual(describe_ops([{"op": "song.set", "prop": "tempo", "value": "fast"}], "bmap"),
                          [(("tempo",), "bmap changed the tempo")])

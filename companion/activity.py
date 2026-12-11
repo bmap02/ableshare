@@ -40,7 +40,9 @@ def describe_op(op):
     if kind == "mixer.set":
         return ("mixer", op.get("track"), op.get("param")), "You moved a track's %s" % op.get("param")
     if kind == "param.set":
-        return ("param", op.get("device"), op.get("index")), "You turned a device knob"
+        knob = op.get("name")
+        return ("param", op.get("device"), knob or op.get("index")), \
+            'You turned "%s"' % knob if knob else "You turned a device knob"
     if kind == "notes.edit":
         return ("notes", op.get("clip")), "You edited notes"
     if kind == "clip.set":

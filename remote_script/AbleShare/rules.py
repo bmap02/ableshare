@@ -28,8 +28,8 @@ def edit_keys(op):
         return [("track", op.get("track"), op.get("prop"))]
     if kind == "mixer.set":
         return [("mixer", op.get("track"), op.get("param"))]
-    if kind == "param.set":
-        return [("param", op.get("device"), op.get("index"))]
+    if kind == "param.set":  # by name: the same knob can sit at different positions on each PC
+        return [("param", op.get("device"), op.get("name", op.get("index")))]
     if kind == "notes.edit":
         return [("note", op.get("clip"), nid) for nid in note_ids(op)]
     if kind == "device.set":
