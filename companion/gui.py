@@ -574,7 +574,7 @@ class App(object):
             self._set_status("Connected", GOOD)
         tag = "warn" if any(w in line for w in ("could not", "failed", "error", "refused", "gave up")) else \
             "gone" if any(w in line for w in (" left", "disconnected", "went silent", "lost the connection", "won't line up",
-                                              "session ended", "stopped answering")) else \
+                                              "session ended", "stopped answering", "not supported")) else \
             "highlight" if "Live set: " in line or "in session: " in line else \
             "good" if any(w in line for w in ("joined", "connected", "received", "sent ")) else None
         self.log.configure(state="normal")

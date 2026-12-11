@@ -76,6 +76,15 @@ class ClipSettings(SyncTest):
                              {"op": "clip.set", "clip": self.slot_id, "prop": "end_marker", "value": 2.0}])
         self.assertEqual((self.clip.muted, self.clip.end_marker), (True, 2.0))
 
+    def test_launch_settings_sync_both_ways(self):
+        self.clip.launch_mode, self.clip.legato = 2, True
+        ops = self.tick()
+        self.assertIn({"op": "clip.set", "clip": self.slot_id, "prop": "launch_mode", "value": 2}, ops)
+        self.assertIn({"op": "clip.set", "clip": self.slot_id, "prop": "legato", "value": True}, ops)
+        self.assert_no_echo([{"op": "clip.set", "clip": self.slot_id, "prop": "launch_quantization", "value": 4},
+                             {"op": "clip.set", "clip": self.slot_id, "prop": "velocity_amount", "value": 0.5}])
+        self.assertEqual((self.clip.launch_quantization, self.clip.velocity_amount), (4, 0.5))
+
     def test_bad_settings_are_refused(self):
         self.tick([{"op": "clip.set", "clip": self.slot_id, "prop": "muted", "value": "yes"},
                    {"op": "clip.set", "clip": self.slot_id, "prop": "gain", "value": 0.5},  # a MIDI clip has no gain
@@ -89,6 +98,41 @@ class ClipSettings(SyncTest):
         ops = self.tick()
         self.assertEqual(sorted((op["prop"], op["value"]) for op in ops),
                          [("gain", 0.8), ("pitch_coarse", 5), ("warp_mode", 4)])
+
+    def test_warp_markers_are_sent_without_lives_tempo_point(self):
+        clip, cid = self.audio_clip()
+        clip.add_warp_marker(Live.Clip.WarpMarker(sample_time=1.0, beat_time=2.5))
+        self.assertEqual(self.tick(), [{"op": "clip.set", "clip": cid, "prop": "warp_markers",
+                                        "value": [[0.0, 0.0], [2.5, 1.0]]}])
+        self.assertEqual(self.tick(), [])
+
+    def test_a_peers_warp_markers_are_applied_past_neighbours_without_echo(self):
+        clip, cid = self.audio_clip()
+        for beat, seconds in ((1.0, 0.5), (2.0, 1.0), (3.0, 1.5)):
+            clip.add_warp_marker(Live.Clip.WarpMarker(sample_time=seconds, beat_time=beat))
+        self.tick()
+        # every marker moves later, past where its right neighbour is now; one goes and a new one comes
+        wanted = [[0.5, 0.0], [3.2, 0.5], [3.5, 1.5], [4.0, 1.75]]
+        self.assert_no_echo([{"op": "clip.set", "clip": cid, "prop": "warp_markers", "value": wanted}])
+        self.assertEqual([[m.beat_time, m.sample_time] for m in clip.warp_markers][:-1], wanted)
+
+    def test_bad_warp_markers_are_refused(self):
+        clip, cid = self.audio_clip()
+        self.tick([{"op": "clip.set", "clip": cid, "prop": "warp_markers", "value": [[1.0, 1.0], [0.5, 2.0]]},
+                   {"op": "clip.set", "clip": self.slot_id, "prop": "warp_markers", "value": [[0.0, 0.0]]}])
+        self.assertEqual(len(self.applier.issues), 2)  # beats not rising; a MIDI clip has none
+
+    def test_a_new_audio_clip_is_sent_with_its_warp_markers(self):
+        self.song.create_audio_track(-1)
+        self.tick()
+        import tempfile
+        fd, path = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
+        self.addCleanup(os.remove, path)
+        self.song.tracks[-1].clip_slots[0].create_audio_clip(path)
+        ops = self.tick()
+        self.assertEqual(kinds(ops), ["clip.create", "clip.set"])
+        self.assertEqual((ops[1]["prop"], ops[1]["value"]), ("warp_markers", [[0.0, 0.0]]))
 
     def test_an_unwarped_clips_markers_moved_by_live_are_not_sent(self):
         clip, cid = self.audio_clip(warping=False)
@@ -189,6 +233,49 @@ class ClipSettings(SyncTest):
             object.__setattr__(clip, "timeline", 1.0)
             clip._notify("end_time")
         self.assertEqual(self.ticks(10), [])
+
+
+class SimplerSamples(SyncTest):
+    """A Simpler's sample travels like an audio clip's file: a device.set of prop sample, after the insert."""
+
+    def wav(self):
+        import tempfile
+        fd, path = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
+        self.addCleanup(os.remove, path)
+        return path
+
+    def test_a_simpler_with_a_sample_is_sent_with_it_and_a_new_sample_too(self):
+        first, second = self.wav(), self.wav()
+        self.track.insert_device("Simpler", 1)
+        self.track.devices[1].replace_sample(first)
+        ops = self.tick()
+        did = self.did(0, 1)
+        self.assertEqual(kinds(ops), ["device.insert", "device.set"])
+        self.assertEqual(ops[1], {"op": "device.set", "device": did, "prop": "sample", "file": first})
+        self.track.devices[1].replace_sample(second)
+        self.assertEqual(self.tick(), [{"op": "device.set", "device": did, "prop": "sample", "file": second}])
+
+    def test_a_peers_sample_waits_for_its_file_then_loads_without_echo(self):
+        self.track.insert_device("Simpler", 1)
+        self.tick()
+        did, path = self.did(0, 1), self.wav()
+        os.remove(path)
+        self.tick([{"op": "device.set", "device": did, "prop": "sample", "file": path}])
+        self.assertIsNone(self.track.devices[1].sample)  # still on its way
+        open(path, "wb").close()
+        for _ in range(6):
+            self.assertEqual(self.tick(), [])
+        self.assertEqual((self.track.devices[1].sample.file_path, self.applier.issues), (path, []))
+
+    def test_a_sample_for_a_device_that_isnt_simpler_is_refused(self):
+        self.tick([{"op": "device.set", "device": self.did(0, 0), "prop": "sample", "file": self.wav()}])
+        self.assertIn("Unsupported", self.applier.issues[0]["error"])
+
+    def test_the_bridge_shares_a_samples_file(self):
+        from companion.bridge import carries_file
+        self.assertTrue(carries_file({"op": "device.set", "prop": "sample", "file": "C:\\a.wav"}))
+        self.assertFalse(carries_file({"op": "device.set", "prop": "name", "value": "x"}))
 
 
 class Moves(SyncTest):

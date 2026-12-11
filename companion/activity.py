@@ -45,6 +45,8 @@ def describe_op(op):
             'You turned "%s"' % knob if knob else "You turned a device knob"
     if kind == "notes.edit":
         return ("notes", op.get("clip")), "You edited notes"
+    if kind == "device.set" and prop == "sample":
+        return ("sample", op.get("device")), "You loaded a sample into Simpler"
     if kind == "clip.set":
         return ("clip", op.get("clip"), prop), "You changed a clip's %s" % str(prop).replace("_", " ")
     return None, {"track.create": 'You added a track "%s"' % name, "track.delete": "You deleted a track",

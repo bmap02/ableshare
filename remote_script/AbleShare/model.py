@@ -32,14 +32,15 @@ NOTE_SPAN = 100000.0  # beats read per clip; notes beyond this are not synced
 START_TOLERANCE = 1e-6
 # Clip settings that sync (besides the name), in the order they are applied: the switches first, then the loop and
 # markers end-first (moving a region later works), then the rest. Applying makes two passes for what the order refused.
-CLIP_PROPS = ("looping", "loop_end", "loop_start", "end_marker", "start_marker", "muted", "color_index")
+CLIP_PROPS = ("looping", "loop_end", "loop_start", "end_marker", "start_marker", "muted", "color_index",
+              "launch_mode", "launch_quantization", "legato", "velocity_amount")
 AUDIO_ONLY = ("warping", "warp_mode", "gain", "pitch_coarse", "pitch_fine")
 AUDIO_PROPS = AUDIO_ONLY[:2] + CLIP_PROPS + AUDIO_ONLY[2:]
 # An unwarped audio clip's loop and markers are in seconds, and Live rewrites them itself when the tempo changes:
 # those changes are not anyone's edit and are not sent (one tempo change would send an edit per unwarped clip).
 TEMPO_DRIVEN = ("loop_end", "loop_start", "end_marker", "start_marker")
-INT_PROPS = ("warp_mode", "pitch_coarse", "color_index")
-BOOL_PROPS = ("looping", "muted", "warping")
+INT_PROPS = ("warp_mode", "pitch_coarse", "color_index", "launch_mode", "launch_quantization")
+BOOL_PROPS = ("looping", "muted", "warping", "legato")
 
 
 def clip_props(audio):
@@ -139,7 +140,7 @@ def note_value(key, value):
 
 
 def read_props(clip, props):
-    """A clip's settings that sync (loop, markers, mute, colour; for audio also warp, gain, pitch)."""
+    """A clip's settings that sync (loop, markers, mute, colour, launch; for audio also warp, gain, pitch)."""
     out = {}
     for key in props:
         try:
@@ -147,6 +148,26 @@ def read_props(clip, props):
         except Exception:
             pass  # a setting this Live or this clip doesn't have
     return out
+
+
+def read_warp(clip):
+    """An audio clip's warp markers as [beat, seconds into the file], or None when Live can't say. Live lists one more
+    point after the last marker, for the tempo after it: it moves with the markers, so it isn't sent."""
+    try:
+        pts = sorted([round(float(m.beat_time), 9), round(float(m.sample_time), 9)] for m in clip.warp_markers)
+    except Exception:
+        return None
+    return pts[:-1] if len(pts) > 1 else pts
+
+
+def warp_value(value):
+    """A peer's warp markers, checked: [[beat, seconds], ...] with both rising."""
+    if not isinstance(value, list) or not 0 < len(value) <= 10000:
+        raise Bad("warp_markers must be a list of [beat, seconds]")
+    pts = [[number(p[0], "beat"), number(p[1], "seconds")] for p in value if isinstance(p, list) and len(p) == 2]
+    if len(pts) != len(value) or any(a[0] >= b[0] or a[1] >= b[1] for a, b in zip(pts, pts[1:])):
+        raise Bad("warp_markers must be [beat, seconds] pairs, both rising")
+    return pts
 
 
 TEMPO_WINDOW_TICKS = 15  # ~1.5 s: Live rescales unwarped clips a little after the tempo moves, and we read them later
@@ -177,6 +198,7 @@ class ClipEntry(object):
         self.end = None  # an Arrangement clip's end; set by the track
         if self.audio:
             self.file = str(obj.file_path)
+            self.warp = read_warp(obj)
             return
         current = read_notes(obj)
         for lid, sid in (note_map or {}).items():
@@ -277,10 +299,19 @@ class ClipEntry(object):
             probability=f["prob"], velocity_deviation=f["vdev"], release_velocity=f["rvel"])
 
 
+def sample_file(device):
+    """The file a Simpler plays, or None (any other device, or an empty Simpler)."""
+    try:
+        return str(device.sample.file_path) or None
+    except Exception:
+        return None
+
+
 class DeviceEntry(object):
     def __init__(self, did, obj, tid):
         self.id, self.obj, self.track = did, obj, tid
         self.name = str(obj.name)
+        self.file = sample_file(obj)
         self.params = [r(p.value) for p in obj.parameters]
         self.names = [param_name(p) for p in obj.parameters]
 

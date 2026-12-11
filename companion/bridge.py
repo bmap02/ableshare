@@ -1,6 +1,6 @@
 """Bridge between the Live link and the session.
 
-Audio clips: our clip's local file path is replaced by the file's {hash, name, size} and the file is shared before
+Audio clips and Simpler samples: our clip's local file path is replaced by the file's {hash, name, size} and the file is shared before
 the op goes out (later ops wait, so the order holds). A peer's clip gets the path where its file is, or will be once
 fetched, on this PC.
 
@@ -19,7 +19,8 @@ log = logging.getLogger("ableshare.bridge")
 
 
 def carries_file(op):
-    return op.get("kind") == "audio" and "file" in op
+    """An audio clip, or a Simpler's sample."""
+    return "file" in op and (op.get("kind") == "audio" or op.get("prop") == "sample")
 
 
 class Bridge(object):

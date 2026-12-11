@@ -12,7 +12,8 @@ from collections import deque
 
 import Live
 
-from .model import Bad, ClipEntry, Missing, clip_props, clip_value, number, param_name, r, read_props, same
+from .model import (Bad, ClipEntry, Missing, clip_props, clip_value, number, param_name, r, read_props, read_warp,
+                    same, sample_file, warp_value)
 from .rules import filter_incoming
 from .watcher import op_keys
 
@@ -31,6 +32,7 @@ MAX_FOLDERS = 400        # most folders one search reads (one per tick: ~40 s)
 START_TOLERANCE = 1e-3   # Live keeps clip start times to limited precision
 PARK = "park"            # a multi-tick op yields this while it waits: the ops behind it keep flowing
 MAX_CLIP_BEATS = 100000.0
+SAMPLE_SETTLE_TICKS = 3   # Simpler resets its knobs for a new sample a tick or two after replace_sample
 FILE_TICKS = 6000        # how long (~10 min) a peer's audio clip waits for its file to arrive on this PC
 SETTLE_TICKS = 5         # ~0.5 s for Live to finish with a new audio clip before its temporary source is deleted
 
@@ -52,6 +54,51 @@ def set_clip_props(clip, props):
                 setattr(clip, key, clip_value(key, props[key]))
             except Exception:
                 pass
+
+
+WARP_PASSES = 6  # Live moves one marker at a time and never past its neighbour: what one pass refused, the next can do
+
+
+def warp_marker(beat, seconds):
+    maker = getattr(getattr(Live, "Clip", None), "WarpMarker", None)  # Live 12 takes only this, a dict is ignored
+    return maker(sample_time=seconds, beat_time=beat) if maker else {"beat_time": beat, "sample_time": seconds}
+
+
+def set_warp(clip, wanted):
+    """Make the clip's warp markers the peer's: each marker is known by its place in the file (seconds), which a
+    move keeps. Extra markers go, missing ones are added, the rest moved to their beat. True when they match."""
+    def raw():  # Live's exact beats: remove and move find a marker by its beat
+        pts = sorted((float(m.beat_time), float(m.sample_time)) for m in clip.warp_markers)
+        return pts[:-1] if len(pts) > 1 else pts
+
+    def key(seconds):
+        return round(seconds, 6)
+
+    def matches():
+        have = raw()
+        return len(have) == len(wanted) and all(abs(a - c) < 1e-6 and abs(b - d) < 1e-6
+                                                for (a, b), (c, d) in zip(have, wanted))
+    want_at = {key(s): b for b, s in wanted}
+    for _ in range(WARP_PASSES):
+        if matches():
+            return True
+        for beat, seconds in reversed(raw()):
+            if key(seconds) not in want_at and len(raw()) > 1:
+                try:
+                    clip.remove_warp_marker(beat)
+                except Exception:
+                    pass
+        mine = {key(s): b for b, s in raw()}
+        for beat, seconds in wanted:
+            here = mine.get(key(seconds))
+            try:
+                if here is None:
+                    clip.add_warp_marker(warp_marker(beat, seconds))
+                elif abs(here - beat) > 1e-9:
+                    clip.move_warp_marker(here, beat - here)
+            except Exception:
+                pass  # in a neighbour's way: the next pass, once the neighbour has moved
+    return matches()
 
 
 def text(value, what="name"):
@@ -205,8 +252,10 @@ class Applier(object):
 
     def op_device_set(self, op):
         entry = self.model.device(op.get("device"))
+        if op.get("prop") == "sample":
+            return self._load_sample(entry, op.get("file"))
         if op.get("prop") != "name":
-            raise Bad("device.set supports name")
+            raise Bad("device.set supports name and sample")
         entry.obj.name = text(op.get("value"))
         entry.name = str(entry.obj.name)
 
@@ -215,6 +264,13 @@ class Applier(object):
         if prop == "name":
             entry.obj.name = text(op.get("value"))
             entry.name = str(entry.obj.name)
+            return
+        if prop == "warp_markers" and entry.audio:
+            wanted = warp_value(op.get("value"))
+            done = set_warp(entry.obj, wanted)
+            entry.warp = read_warp(entry.obj)
+            if not done:
+                raise Bad("Live placed %s's warp markers differently: %s, not %s" % (entry.id, entry.warp, wanted))
             return
         if prop not in clip_props(entry.audio):
             raise Bad("clip.set supports name and %s" % ", ".join(clip_props(entry.audio)))
@@ -504,6 +560,34 @@ class Applier(object):
                 note_map[lid] = note["id"]
         self.watcher.rebuild_track(track.id, expect=[(obj, cid, note_map)])
 
+    def _load_sample(self, entry, path):
+        """A peer's Simpler sample: like an audio clip's file, it is waited for (parked) until it has arrived."""
+        if not isinstance(path, str) or not os.path.isabs(path):
+            raise Bad("a sample needs the local path of its file")
+        if not callable(getattr(entry.obj, "replace_sample", None)):
+            raise Unsupported("your Live version is not supported for loading a friend's sample into Simpler: "
+                              "update to the newest version of Live to use this feature")
+        yield from self._wait_for_file(path, "sample")
+        entry = self.model.device(entry.id)  # it may have been deleted while we waited
+        entry.obj.replace_sample(path)
+        entry.file = sample_file(entry.obj)
+        for _ in range(SAMPLE_SETTLE_TICKS):
+            yield PARK
+        # Simpler sets its knobs for the new sample a moment later: the friend's own knob values follow as param.set
+        # shortcut: a knob the friend turns within ~0.3 s of loading may be overwritten by our echo of Simpler's reset
+        entry.params = [r(p.value) for p in entry.obj.parameters]
+        entry.name = str(entry.obj.name)
+
+    def _wait_for_file(self, path, what):
+        name = os.path.basename(path)
+        for waited in range(FILE_TICKS):
+            if os.path.isfile(path):
+                return
+            if waited == 0:
+                self.watcher.log("waiting for %s to arrive" % name)
+            yield PARK
+        raise Unsupported("%s did not arrive in time, so this %s was not added" % (name, what))
+
     def _audio_clip_create(self, op):
         """A peer's audio clip. The companion has put the local path of its file in "file"; the file appears there
         only once it has arrived complete, so this op waits (parked: other ops keep flowing, edits to this clip
@@ -518,15 +602,7 @@ class Applier(object):
         if not slot and not (isinstance(place, list) and len(place) == 2 and place[0] == "arr"):
             raise Bad("place must be [\"slot\", index] or [\"arr\", start]")
         start = None if slot else number(place[1], "start")
-        name = os.path.basename(path)
-        for waited in range(FILE_TICKS):
-            if os.path.isfile(path):
-                break
-            if waited == 0:
-                self.watcher.log("waiting for %s to arrive" % name)
-            yield PARK
-        else:
-            raise Unsupported("%s did not arrive in time, so this audio clip was not added" % name)
+        yield from self._wait_for_file(path, "audio clip")
         track = self.model.track(op.get("track"))  # it may have been deleted while we waited
         self.watcher.busy.add(track.id)  # the watcher must not report the half-built clips as my edits
         try:

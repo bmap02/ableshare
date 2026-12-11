@@ -8,7 +8,7 @@ for a peer is a local edit and becomes create/delete ops. IDs of unchanged objec
 
 import time
 
-from .model import TEMPO_DRIVEN, Model, clip_props, param_name, r, user_driven
+from .model import TEMPO_DRIVEN, Model, clip_props, param_name, r, read_warp, sample_file, user_driven
 
 EDGE_SETTLE_TICKS = 5  # ~0.5 s without the edges moving
 from .rules import edit_keys
@@ -113,11 +113,14 @@ class Watcher(object):
         for device in entry.devices:
             listen(tid, device.obj, "name", self._marker(("device", device.id, "name")))
             self._listen_if_offered(tid, device.obj, "parameters", self._structure_marker(tid))  # Configure
+            self._listen_if_offered(tid, device.obj, "sample", self._marker(("device", device.id, "sample")))  # Simpler
             for i, param in enumerate(device.obj.parameters):
                 listen(tid, param, "value", self._marker(("param", device.id, i)))
         for clip in entry.clips:
             if not clip.audio:
                 listen(tid, clip.obj, "notes", self._marker(("notes", clip.id)))
+            else:
+                self._listen_if_offered(tid, clip.obj, "warp_markers", self._marker(("clip", clip.id, "warp_markers")))
             listen(tid, clip.obj, "name", self._marker(("clip", clip.id, "name")))
             for prop in clip_props(clip.audio):
                 self._listen_if_offered(tid, clip.obj, prop, self._marker(("clip", clip.id, prop)))
@@ -236,16 +239,16 @@ class Watcher(object):
         for entry in changes.new_tracks:
             self._emit(self._track_create(entry))
             for device in entry.devices:
-                self._emit(self._device_insert(entry, device))
+                self._emit_device(entry, device)
             for clip in entry.clips:
-                self._emit(self._clip_create(clip))
+                self._emit_clip(clip)
         new_track_ids = {t.id for t in changes.new_tracks}
         for device in changes.new_devices:
             if device.track not in new_track_ids and device.track not in gone_tracks:
-                self._emit(self._device_insert(self.model.tracks_by_id[device.track], device))
+                self._emit_device(self.model.tracks_by_id[device.track], device)
         for clip in changes.new_clips:
             if clip.track not in new_track_ids and clip.track not in gone_tracks:
-                self._emit(self._clip_create(clip))
+                self._emit_clip(clip)
         for entry in changes.reordered:  # after the creates, so the order can name new devices too
             if entry.id not in new_track_ids and entry.id not in gone_tracks:
                 self._emit({"op": "device.move", "track": entry.id, "order": [d.id for d in entry.devices]})
@@ -257,6 +260,15 @@ class Watcher(object):
         after = self.model.tracks[i - 1].id if i > 0 else None
         return {"op": "track.create", "id": entry.id, "kind": entry.kind, "after": after, "name": entry.name}
 
+    def _emit_device(self, track, device):
+        self._emit(self._device_insert(track, device))
+        if device.file:  # a Simpler's sample goes after it, as a change of sample, so the file is shared like a clip's
+            self._emit(self._sample_set(device))
+
+    @staticmethod
+    def _sample_set(device):
+        return {"op": "device.set", "device": device.id, "prop": "sample", "file": device.file}
+
     @staticmethod
     def _device_insert(track, device):
         i = track.devices.index(device)
@@ -266,6 +278,11 @@ class Watcher(object):
                 "class": getattr(obj, "class_display_name", None) or obj.class_name,
                 "source": device_source(str(obj.class_name)), "params": list(device.params),
                 "names": list(device.names)}
+
+    def _emit_clip(self, clip):
+        self._emit(self._clip_create(clip))
+        if clip.audio and clip.warp and clip.props.get("warping"):  # the friend's Live warps the file its own way
+            self._emit({"op": "clip.set", "clip": clip.id, "prop": "warp_markers", "value": clip.warp})
 
     @staticmethod
     def _clip_create(clip):
@@ -312,6 +329,13 @@ class Watcher(object):
                 return {"op": "track.set", "track": entry.id, "prop": prop, "value": value}
         elif kind == "clip" and key[2] != "name":
             clip, prop = model.clips_by_id.get(key[1]), key[2]
+            if clip is not None and prop == "warp_markers":
+                value = read_warp(clip.obj)
+                if value and value != clip.warp:
+                    clip.warp = value
+                    if clip.props.get("warping"):  # an unwarped clip's markers don't play, and Live moves them itself
+                        return {"op": "clip.set", "clip": clip.id, "prop": prop, "value": value}
+                return None
             if clip is None or prop not in clip.props:
                 return None
             value = r(getattr(clip.obj, prop))
@@ -321,7 +345,12 @@ class Watcher(object):
                     return {"op": "clip.set", "clip": clip.id, "prop": prop, "value": value}
         elif kind in ("device", "clip"):
             entry = (model.devices_by_id if kind == "device" else model.clips_by_id).get(key[1])
-            if entry is not None and str(entry.obj.name) != entry.name:
+            if entry is not None and key[2] == "sample":
+                file = sample_file(entry.obj)
+                if file and file != entry.file:
+                    entry.file = file
+                    return self._sample_set(entry)
+            elif entry is not None and str(entry.obj.name) != entry.name:
                 entry.name = str(entry.obj.name)
                 return {"op": kind + ".set", kind: entry.id, "prop": "name", "value": entry.name}
         elif kind == "mixer":

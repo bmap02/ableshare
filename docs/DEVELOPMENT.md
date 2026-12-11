@@ -431,5 +431,16 @@ clip with a new start or end, so it is sent as delete + create — once, after t
 (0.6.4: Live reports an edge drag ~10 times a second; one test drag sent 27 re-creates, all with the loop length
 instead of the timeline length).
 A clip setting a Live
-version offers no listener for is logged once and not watched. Not yet: samples inside devices (Simpler, Drum Rack),
-warp markers, launch settings.
+version offers no listener for is logged once and not watched. Launch settings (mode, quantization, legato, velocity)
+are clip settings like the rest.
+
+**Warp markers** go as `clip.set` of prop `warp_markers`, value `[[beat, seconds], ...]` without the tempo point Live
+lists after the last marker. A new warped audio clip is followed by one, since each Live auto-warps a file its own way;
+unwarped clips' markers aren't sent. Applying matches markers by their place in the file (seconds, which a move
+keeps): extras are removed, missing ones added (Live 12 takes only `Live.Clip.WarpMarker`), the rest moved; Live
+never moves a marker past its neighbour, so this takes up to 6 passes. Tested in Live 12.1.
+
+**Simpler samples** go as `device.set` of prop `sample` with a `file`, shared like an audio clip's (a new Simpler
+with a sample is sent as `device.insert`, then that). Loading needs `SimplerDevice.replace_sample`, which Live 12.1
+lacks (sending works there); without it the receiver is told to update Live. Simpler resets its knobs for a new
+sample a tick or two later: the model re-reads them after 3 ticks. Samples inside Drum Rack wait for racks.

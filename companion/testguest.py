@@ -43,6 +43,7 @@ HELP = """commands:
   order <track> <device> <device> ...   put a track's devices in this order (move one in Live first to see IDs)
   newaudio <track> <slot> <path to a .wav>
                                drop a sample into a Session slot of an audio track, as a friend would
+  sample <device> <path to a .wav>   load a sample into a Simpler, as a friend would
   share <path to a file>       offer a file (e.g. a .wav) to the session: the host fetches it at once
   get <hash>                   fetch a file through the host (use the hash another test guest's share printed)
   raw <json op>                send any op, e.g. raw {"op":"song.set","prop":"tempo","value":128}
@@ -67,6 +68,9 @@ def describe(op):
     elif kind == "notes.edit":
         what = "%s notes +%d ~%d -%d" % (op.get("clip"), len(op.get("add") or []), len(op.get("modify") or []),
                                         len(op.get("remove") or []))
+    elif kind == "device.set" and op.get("prop") == "sample":
+        info = op.get("file") if isinstance(op.get("file"), dict) else {}
+        what = "%s sample %s, get it with: get %s" % (op.get("device"), info.get("name"), info.get("hash"))
     elif kind in ("device.set", "clip.set"):
         what = "%s %s = %s" % (op.get(kind.split(".")[0]), op.get("prop"), op.get("value"))
     elif kind == "track.create":
@@ -162,6 +166,8 @@ def parse(line, new_id=lambda: "test.%s" % secrets.token_hex(3), last_track=None
         except ValueError:
             raise ValueError("slot must be a whole number (0 = first scene)")
         return ("newaudio", args[0], slot, line.split(None, 3)[3].strip().strip('"'), new_id())
+    if cmd == "sample" and len(args) >= 2:
+        return ("sample", args[0], line.split(None, 2)[2].strip().strip('"'))
     if cmd == "share" and args:
         return ("share", line.split(None, 1)[1].strip().strip('"'))
     if cmd == "get" and len(args) == 1:
@@ -332,6 +338,8 @@ class TestGuest(object):
             asyncio.ensure_future(self.share(result[1]))
         elif cmd == "newaudio":
             asyncio.ensure_future(self.new_audio(*result[1:]))
+        elif cmd == "sample":
+            asyncio.ensure_future(self.new_sample(*result[1:]))
         elif cmd == "get":
             asyncio.ensure_future(self.get(result[1]))
         return True
@@ -356,6 +364,16 @@ class TestGuest(object):
         info = await self.session.share(path)
         op = {"op": "clip.create", "id": cid, "track": track, "place": ["slot", slot], "length": 4.0,
               "name": os.path.splitext(info["name"])[0], "kind": "audio", "file": info, "props": {}}
+        self.out("-> %s" % describe(op))
+        self._remember(op)
+        self.submit([op])
+
+    async def new_sample(self, device, path):
+        """Load a sample into a Simpler, as a friend would: share the file, then send the change."""
+        if not os.path.isfile(path):
+            self.out("   %s is not a file" % path)
+            return
+        op = {"op": "device.set", "device": device, "prop": "sample", "file": await self.session.share(path)}
         self.out("-> %s" % describe(op))
         self._remember(op)
         self.submit([op])

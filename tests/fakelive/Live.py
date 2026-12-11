@@ -93,6 +93,25 @@ class Device(_Obj):
         self.parameters = parameters if parameters is not None else [DeviceParameter("Device On", 1.0, is_quantized=True)]
 
 
+class Sample(object):
+    def __init__(self, file_path):
+        self.file_path = file_path
+
+
+class SimplerDevice(Device):
+    """Simpler: plays one sample, which replace_sample (Live 12) swaps."""
+    _watched = Device._watched + ("sample",)
+
+    def __init__(self, name="Simpler", parameters=None, class_name="OriginalSimpler"):
+        Device.__init__(self, name, parameters, class_name)
+        self.sample = None
+
+    def replace_sample(self, path):
+        if not os.path.isfile(path):
+            raise RuntimeError("Invalid sample path")
+        self.sample = Sample(path)
+
+
 class MixerDevice(object):
     def __init__(self):
         self.volume = DeviceParameter("Volume", 0.85)
@@ -115,12 +134,19 @@ class MidiNoteSpecification(object):
         self.velocity_deviation, self.release_velocity = velocity_deviation, release_velocity
 
 
+class WarpMarker(object):
+    def __init__(self, sample_time=0.0, beat_time=0.0):
+        self.sample_time, self.beat_time = sample_time, beat_time
+
+
 class Clip(object):
     """Stands in for the Live.Clip module."""
     MidiNoteSpecification = MidiNoteSpecification
+    WarpMarker = WarpMarker
 
 
-CLIP_SETTINGS = ("looping", "loop_start", "loop_end", "start_marker", "end_marker", "muted", "color_index")
+CLIP_SETTINGS = ("looping", "loop_start", "loop_end", "start_marker", "end_marker", "muted", "color_index",
+                 "launch_mode", "launch_quantization", "legato", "velocity_amount")
 AUDIO_SETTINGS = ("warping", "warp_mode", "gain", "pitch_coarse", "pitch_fine")
 
 
@@ -134,6 +160,7 @@ class _ClipBase(_Obj):
     def _settings(self, length):
         self.looping, self.loop_start, self.loop_end = False, 0.0, length
         self.start_marker, self.end_marker, self.muted, self.color_index = 0.0, length, False, 0
+        self.launch_mode, self.launch_quantization, self.legato, self.velocity_amount = 0, 0, False, 0.0
 
 
 class AudioClip(_ClipBase):
@@ -149,6 +176,33 @@ class AudioClip(_ClipBase):
         self.name = name if name is not None else os.path.splitext(os.path.basename(file_path))[0]
         self.warping, self.warp_mode, self.gain, self.pitch_coarse, self.pitch_fine = True, 0, 0.4, 0, 0.0
         self._settings(length)
+        object.__setattr__(self, "_warp", [(0.0, 0.0)])  # (beat, seconds): Live's auto-warp of the file
+
+    # warp markers, as Live 12: plus a tempo point after the last; a move never passes a neighbour
+    @property
+    def warp_markers(self):
+        b, s = self._warp[-1]
+        return tuple(WarpMarker(s2, b2) for b2, s2 in self._warp + [(b + 1 / 32.0, s + 1 / 64.0)])
+
+    def _set_warp(self, pts):
+        object.__setattr__(self, "_warp", sorted(pts))
+        self._notify("warp_markers")
+
+    def add_warp_marker(self, marker):
+        if not isinstance(marker, WarpMarker):
+            return  # Live 12 ignores anything else
+        self._set_warp([p for p in self._warp if p[0] != marker.beat_time] + [(marker.beat_time, marker.sample_time)])
+
+    def remove_warp_marker(self, beat):
+        if len(self._warp) > 1:
+            self._set_warp([p for p in self._warp if p[0] != beat])
+
+    def move_warp_marker(self, beat, distance):
+        i = [p[0] for p in self._warp].index(beat)
+        to = beat + distance
+        if (i > 0 and to <= self._warp[i - 1][0]) or (i + 1 < len(self._warp) and to >= self._warp[i + 1][0]):
+            raise RuntimeError("Warp marker can't pass its neighbour")
+        self._set_warp(self._warp[:i] + [(to, self._warp[i][1])] + self._warp[i + 1:])
 
     @staticmethod
     def check(path):
@@ -246,7 +300,7 @@ class View(object):
 
 
 def new_device(name):
-    return Device(name, [DeviceParameter("Device On", 1.0, is_quantized=True),
+    return (SimplerDevice if name == "Simpler" else Device)(name, [DeviceParameter("Device On", 1.0, is_quantized=True),
                          DeviceParameter("A", 0.5), DeviceParameter("B", 0.0)], name.replace(" ", ""))
 
 

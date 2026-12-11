@@ -69,7 +69,11 @@ class Console(object):
 def log_live(msg):
     if msg.get("type") == "issues":
         for issue in msg.get("issues", []):
-            log.warning("Live could not apply %s: %s", json.dumps(issue.get("op")), issue.get("error"))
+            error = str(issue.get("error"))
+            if error.startswith("Unsupported: "):  # something this Live can't do: say so plainly, without the op
+                log.warning("%s%s", error[13].upper(), error[14:])
+            else:
+                log.warning("Live could not apply %s: %s", json.dumps(issue.get("op")), error)
 
 
 async def run(args, approve=None, on_invite=None, on_ops=None, ui=None):
