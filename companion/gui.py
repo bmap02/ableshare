@@ -27,6 +27,10 @@ log = logging.getLogger("ableshare")
 BG, PANEL, FIELD, LINE = "#0b0f1a", "#121829", "#1a2237", "#262f4a"
 TEXT, DIM, ACCENT, ACCENT_HI, GOOD, BAD = "#e7eaf3", "#8a93ab", "#6d5dfc", "#8577ff", "#3ecf8e", "#ff6b6b"
 MAX_FEED_LINES = 2000
+SLOW_MS = 80  # a ping above this shows its dot orange
+UNREAD = "#b9b0ff"  # the new-message dot on the Chat tab: a brighter lavender than the tab's text
+# names in chat: soft colours that read on the midnight panel, one per person in the order they first speak
+CHAT_COLORS = ("#8577ff", "#4fc3f7", "#f78fb3", "#ffd166", "#5eead4", "#c4a7ff", "#ff9f68", "#9be15d")
 GONE = "#ffa94d"  # someone left or a connection dropped
 # Windows 11's own UI fonts, falling back to Windows 10's (picked once Tk is running)
 FONTS = {"text": ("Segoe UI Variable Text", "Segoe UI"),
@@ -49,13 +53,23 @@ def read_line(line):
 
 
 def parse_roster(roster, me):
-    """"bmap (kngm), Tester (u4qh)" (host first) -> [("bmap", ["host", "you"]), ("Tester", [])] when me is "kngm"."""
+    """"bmap (kngm), Tester (u4qh)" (host first) -> [("bmap", ["host", "you"], "kngm"), ("Tester", [], "u4qh")]
+    when me is "kngm"."""
     people = []
     for i, entry in enumerate(p for p in roster.split(", ") if p):
         name, _, peer = entry.rpartition(" (")
         peer = peer.rstrip(")")
-        people.append((name or entry, [t for t, on in (("host", i == 0), ("you", peer == me)) if on]))
+        people.append((name or entry, [t for t, on in (("host", i == 0), ("you", peer == me)) if on], peer))
     return people
+
+
+def ping_text(ping):
+    """{"ms": 38, "relayed": False} -> ("38 ms", good?); no ping yet -> ("", True)."""
+    ms = ping.get("ms") if isinstance(ping, dict) else None
+    relayed = isinstance(ping, dict) and ping.get("relayed") is True
+    if not isinstance(ms, (int, float)) or isinstance(ms, bool):
+        return ("relayed" if relayed else ""), not relayed
+    return "%d ms%s" % (ms, " · relayed" if relayed else ""), ms < SLOW_MS and not relayed
 
 
 class ToQueue(logging.Handler):
@@ -213,7 +227,7 @@ class App(object):
         self.dot.pack(side="left", padx=(0, 8))
         self.status = self._label(top, "", 12, bold=True)
         self.status.pack(side="left")
-        self._button(top, "Leave", self.stop, primary=False).pack(side="right")
+        self._button(top, "Leave", self.stop, primary=False, small=True).pack(side="right")
 
         self.invite_panel = tk.Frame(view, bg=PANEL, padx=12, pady=10, highlightthickness=1, highlightbackground=LINE)
         self._label(self.invite_panel, "Send this invite to your friends", 9, DIM, bold=True).pack(anchor="w")
@@ -252,11 +266,45 @@ class App(object):
         self.set_progress = None  # (done bytes, total bytes)
         self.set_panel = tk.Frame(view, bg=PANEL, padx=12, pady=10, highlightthickness=1, highlightbackground=ACCENT)
 
-        self.activity_label = self._label(view, "Activity", 9, DIM, bold=True)
-        self.activity_label.pack(anchor="w", pady=(12, 4))
-        self.log = tk.Text(view, bg=PANEL, fg=DIM, relief="flat", font=(self.font["mono"], 9), wrap="word", padx=10, pady=8,
-                           highlightthickness=1, highlightbackground=LINE, state="disabled", width=52, height=14)
+        # Activity | Chat: one shows at a time; a dot on Chat means messages arrived while Activity was shown
+        self.activity_label = tk.Frame(view, bg=BG)
+        self.activity_label.pack(fill="x", pady=(12, 6))
+        tabs = tk.Frame(self.activity_label, bg=FIELD, padx=2, pady=2)  # like the Host/Join switch, slimmer
+        tabs.pack(side="left")
+        self.view_tab, self.view_tabs = "activity", {}
+        for kind, text in (("activity", "Activity"), ("chat", "Chat")):
+            t = tk.Label(tabs, text=text, font=(self.font["semi"], 8), width=8, pady=1, cursor="hand2")  # same size
+            t.pack(side="left")
+            t.bind("<Button-1>", lambda e, k=kind: self._show_tab(k))
+            t.bind("<Enter>", lambda e, k=kind: k != self.view_tab and self._tab_bg(k, "#2e3858"))
+            t.bind("<Leave>", lambda e, k=kind: k != self.view_tab and self._tab_bg(k, FIELD))
+            self.view_tabs[kind] = t
+        # new messages: a small dot in the Chat tab's corner, so the word stays centred
+        self.badge = tk.Canvas(tabs, width=5, height=5, bg=FIELD, highlightthickness=0, cursor="hand2")
+        self.badge.create_oval(0, 0, 4, 4, fill=UNREAD, outline=UNREAD)
+        self.badge.bind("<Button-1>", lambda e: self._show_tab("chat"))
+        self.unread = 0
+        self.pane = tk.Frame(view, bg=BG)
+        self.pane.pack(fill="both", expand=True)
+        self.log = tk.Text(self.pane, bg=PANEL, fg=DIM, relief="flat", font=(self.font["mono"], 9), wrap="word", padx=10,
+                           pady=8, highlightthickness=1, highlightbackground=LINE, state="disabled", width=52, height=14)
         self.log.pack(fill="both", expand=True)
+        self.chat_box = tk.Frame(self.pane, bg=BG)
+        self.chat_log = tk.Text(self.chat_box, bg=PANEL, fg=TEXT, relief="flat", font=(self.font["text"], 10),
+                                wrap="word", padx=10, pady=8, highlightthickness=1, highlightbackground=LINE,
+                                state="disabled", width=52, height=12)
+        self.chat_log.pack(fill="both", expand=True)
+        self.chat_colors = {}  # name -> its tag in chat_log
+        self.chat_log.tag_configure("time", foreground=DIM, font=(self.font["mono"], 8))
+        row = tk.Frame(self.chat_box, bg=BG)
+        row.pack(fill="x", pady=(8, 0))
+        self.chat_entry = self._entry(row)
+        self.chat_entry.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 6))
+        self.chat_entry.bind("<Return>", lambda e: self.send_chat())
+        self._button(row, "Send", self.send_chat, small=True).pack(side="right", fill="y")
+        self.chat_send = None  # the session's chat(text), once connected
+        self.pings, self.roster = {}, ""  # {peer: {"ms", "relayed"}} from the host; the last list of people
+        self._show_tab("activity")
         self.log.tag_configure("warn", foreground=BAD)
         self.log.tag_configure("good", foreground=GOOD)
         self.log.tag_configure("gone", foreground=GONE)
@@ -322,7 +370,7 @@ class App(object):
         return future
 
     def notify(self, kind, info):
-        self.q.put(("notify", (kind, info)))
+        self.q.put((kind, info))  # set, progress, chat, chat_ready, pings: handled by _poll
 
     async def _approve(self, info):
         future = self.loop.create_future()
@@ -363,15 +411,21 @@ class App(object):
                     self.update_text.configure(text="The update didn't work: %s" % data, fg=BAD)
                     self.update_yes.configure(text="Try again", state="normal")
                     self.update_no.configure(state="normal")
+                elif kind == "chat":
+                    self._chat(*data)
+                elif kind == "chat_ready":
+                    self.chat_send = data
+                elif kind == "pings":
+                    self.pings = data
+                    self._show_people(self.roster)
                 elif kind == "prompt":
                     self.prompts.append(data)
                     self._show_set()
-                elif kind == "notify":
-                    what, info = data
-                    if what == "set":
-                        self.set_status, self.set_progress = info, None
+                elif kind in ("set", "progress"):
+                    if kind == "set":
+                        self.set_status, self.set_progress = data, None
                     else:
-                        self.set_progress = info
+                        self.set_progress = data
                     self._show_set()
                 elif kind == "stopped":
                     self._set_status("Stopped", BAD)
@@ -532,17 +586,64 @@ class App(object):
         self.log.configure(state="disabled")
 
     def _show_people(self, roster):
+        self.roster = roster
         for child in self.people_box.winfo_children():
             child.destroy()
-        for name, tags in parse_roster(roster, self.me):
+        for name, tags, peer in parse_roster(roster, self.me):
+            text, good = ping_text(self.pings.get(peer))  # each guest's ping to the host; the host's row has none
             row = tk.Frame(self.people_box, bg=PANEL)
             row.pack(anchor="w")
             dot = tk.Canvas(row, width=8, height=8, bg=PANEL, highlightthickness=0)
-            dot.create_oval(0, 0, 7, 7, fill=GOOD, outline=GOOD)
+            dot.create_oval(0, 0, 7, 7, fill=GOOD if good else GONE, outline=GOOD if good else GONE)
             dot.pack(side="left", padx=(0, 6))
             self._label(row, name, 10, TEXT, bold=True).pack(side="left")
             if tags:
                 self._label(row, "  " + ", ".join(tags), 9, DIM).pack(side="left")
+            if text:
+                self._label(row, "  " + text, 9, DIM if good else GONE).pack(side="left")
+
+    def _show_tab(self, kind):
+        self.view_tab = kind
+        (self.chat_box if kind == "activity" else self.log).pack_forget()
+        (self.log if kind == "activity" else self.chat_box).pack(fill="both", expand=True)
+        if kind == "chat":
+            self.unread = 0
+            self.chat_entry.focus_set()
+        for k, t in self.view_tabs.items():
+            t.configure(fg=TEXT if k == kind else DIM)
+            self._tab_bg(k, ACCENT if k == kind else FIELD)
+        if self.unread and kind != "chat":
+            self.view_tabs["chat"].configure(fg=ACCENT_HI)
+            self.badge.place(in_=self.view_tabs["chat"], relx=1.0, x=-8, y=3)
+        else:
+            self.badge.place_forget()
+
+    def _tab_bg(self, kind, color):
+        self.view_tabs[kind].configure(bg=color)
+        if kind == "chat":
+            self.badge.configure(bg=color)  # the dot's corner matches the tab
+
+    def send_chat(self):
+        text = self.chat_entry.get().strip()
+        if text and self.chat_send is not None and self.loop is not None:
+            self.loop.call_soon_threadsafe(self.chat_send, text)
+            self.chat_entry.delete(0, "end")
+
+    def _chat(self, name, text, mine):
+        self.chat_log.configure(state="normal")
+        self.chat_log.insert("end", time.strftime("%H:%M") + "  ", "time")
+        tag = self.chat_colors.get(name)
+        if tag is None:
+            tag = self.chat_colors[name] = "who%d" % len(self.chat_colors)
+            self.chat_log.tag_configure(tag, foreground=CHAT_COLORS[len(self.chat_colors) % len(CHAT_COLORS) - 1],
+                                        font=(self.font["semi"], 10))
+        self.chat_log.insert("end", name + ":", tag)
+        self.chat_log.insert("end", " " + text + "\n")
+        self.chat_log.see("end")
+        self.chat_log.configure(state="disabled")
+        if self.view_tab != "chat" and not mine:
+            self.unread += 1
+            self._show_tab(self.view_tab)
 
     def _set_status(self, text, color):
         self.status.configure(text=text)
@@ -565,6 +666,11 @@ class App(object):
         self.set_panel.pack_forget()
         self.ask_panel.pack_forget()
         self.set_label.pack_forget()
+        self.chat_send, self.pings, self.unread, self.chat_colors = None, {}, 0, {}
+        self.chat_log.configure(state="normal")
+        self.chat_log.delete("1.0", "end")
+        self.chat_log.configure(state="disabled")
+        self._show_tab("activity")
         self._show_people("")
         self.session_view.pack_forget()
         self.start_view.pack(fill="both", expand=True)

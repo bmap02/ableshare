@@ -29,7 +29,8 @@ host's own PC is the server, no account needed. No audio is streamed; everyone h
 - ✅ Joining without the set: the host's set and its samples are sent to you and opened in Live
 - ✅ Updates itself: when a new version is out, AbleShare offers it when it opens
 - ✅ Uninstall from the window
-- 🔜 Who's online, chat, connection quality
+- ✅ Who's in the session, with each friend's ping beside their name (orange when slow or relayed)
+- ✅ Chat: the window's Chat tab, beside Activity
 
 **Mixer and song**
 - ✅ Tempo
@@ -124,7 +125,7 @@ Received samples are saved in `Documents\AbleShare\Samples`; **Collect All and S
 | 6 | Samples and audio clips ✅ · sending the set when someone joins ✅ · plug-in knobs by name ✅ · plug-in presets ⏳ | 🔶 in progress |
 | 7 | Repairing sets that drift apart | ⏳ |
 | 8 | Undo that only undoes your own edits | ⏳ |
-| 9 | App window, updates and uninstall ✅ · who's online, chat ⏳ | 🔶 in progress |
+| 9 | App window, updates and uninstall, who's in the session with pings, chat | ✅ built |
 
 Details per phase: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#phase-notes).
 

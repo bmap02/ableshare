@@ -377,3 +377,41 @@ class HostChecks(SessionTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChatAndPings(unittest.IsolatedAsyncioTestCase):
+    """Chat goes through the host to everyone; the host sends everyone's ping to all."""
+
+    async def test_chat_reaches_everyone_once_and_pings_are_shared(self):
+        said = {"host": [], "bob": [], "cy": []}
+        pings = {"host": [], "bob": []}
+
+        async def approve(info):
+            return True
+        host = Host("hhhh", "Alice", approve, lambda ops: None, on_chat=lambda *m: said["host"].append(m),
+                    on_status=pings["host"].append)
+        guests, runners, servers = [], [], []
+        for peer, name in (("bbbb", "Bob"), ("cccc", "Cy")):
+            guest_end, host_end = pipe_pair()
+            host_end.rtt_ms = lambda: 37.6
+            servers.append(asyncio.ensure_future(host.serve(host_end)))
+            key = name.lower()
+            guest = Guest(peer, name, guest_end, lambda ops: None, on_chat=lambda *m, k=key: said[k].append(m),
+                          on_status=pings[key].append if key in pings else None)
+            self.assertIsNone(await guest.join())
+            runners.append(asyncio.ensure_future(guest.run()))
+            guests.append((guest, guest_end))
+        bob = guests[0][0]
+        bob.chat("  hi   there ")
+        await asyncio.sleep(0.05)
+        host.chat("hey")
+        bob.chat("   ")  # nothing to say: not sent
+        await asyncio.sleep(0.05)
+        self.assertEqual(said["host"], [("Bob", "hi there", False), ("Alice", "hey", True)])
+        self.assertEqual(said["bob"], [("Bob", "hi there", True), ("Alice", "hey", False)])  # not echoed back
+        self.assertEqual(said["cy"], [("Bob", "hi there", False), ("Alice", "hey", False)])
+        self.assertEqual(pings["host"][-1]["bbbb"], {"ms": 38, "relayed": False})  # from the guests' first ping
+        self.assertEqual(pings["bob"][-1], pings["host"][-1])
+        for guest, end in guests:
+            end.close()
+        await asyncio.wait_for(asyncio.gather(*runners, *servers, return_exceptions=True), 5)

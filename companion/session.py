@@ -16,6 +16,8 @@ Messages (one JSON object per line):
   either          {"type":"get","hash":..}   answered by the file on a stream of its own, or {"type":"nofile","hash":..}
                   (the host fetches a file it lacks from a guest who has it, then passes it on)
   either          {"type":"ping","t":..}  {"type":"pong","t":..}
+  host  -> all    {"type":"status","peers":{peer:{"ms":38,"relayed":false}}}   (each guest's ping to the host)
+  guest -> host   {"type":"chat","text":..}   passed on as {"type":"chat","from":{"peer":..,"name":..},"text":..}
   host  -> all    {"type":"bye","reason":..}
 """
 
@@ -40,6 +42,7 @@ MAX_ISSUES = 50            # per rejected message
 MAX_HAVE = 1000            # files announced in one message
 FETCH_SECONDS = 600.0      # how long to wait for a file (a big sample over a relay can take minutes)
 SET_SECONDS = 1800.0       # how long a guest waits for the host to save and pack its set
+MAX_CHAT = 500             # characters in one chat message
 SUMMARY_KEYS = ("op", "id", "track", "device", "clip", "class", "name", "prop", "by", "seq")
 
 log = logging.getLogger("ableshare.session")
@@ -49,6 +52,16 @@ def clean_name(name):
     """A person's name as shown to everyone: at most 40 characters, without the ", " and "(" that separate people
     in the session list."""
     return str(name or "?").replace(",", " ").replace("(", " ").replace(")", " ").strip()[:40] or "?"
+
+
+def clean_chat(text):
+    """A chat message as shown to everyone, or None if there's nothing to show."""
+    text = " ".join(str(text).split())[:MAX_CHAT] if isinstance(text, str) else ""
+    return text or None
+
+
+def log_chat(name, text, mine):
+    log.info("%s: %s", name, text)
 
 
 def summarize(issues):
@@ -163,17 +176,22 @@ class Member(object):
         self.heard = time.monotonic()
         self.dropped = 0
         self.route = None
+        self.ms = None  # ping to this guest, from the connection
 
 
 class Host(object):
     """approve(info) -> awaitable bool; deliver(stamped ops) hands every stamped op to the local Live bridge."""
 
-    def __init__(self, peer, name, approve, deliver, files=None, set_info=None, provide_set=None):
+    def __init__(self, peer, name, approve, deliver, files=None, set_info=None, provide_set=None, on_chat=None,
+                 on_status=None):
         """set_info() -> {"name", "tracks"} of the host's open set or None; provide_set(guest name, saved) -> awaitable
         set manifest or a reason string (saved() is called when the set file is final, and returns the seq then)."""
         self.peer, self.name, self.approve, self.deliver, self.files = peer, clean_name(name), approve, deliver, files
         self.set_info, self.provide_set = set_info, provide_set
         self.packing = None  # the set being packed: one save prompt serves every guest asking meanwhile
+        self.on_chat = on_chat or log_chat      # (name, text, mine): a chat message to show
+        self.on_status = on_status or (lambda peers: None)  # {peer: {"ms", "relayed"}}: everyone's ping to the host
+        self.status_at = 0.0
         self.seq = 0
         self.members = {}
         self.rejected = []  # rejections of the host's own edits: (reporter, issues)
@@ -188,6 +206,29 @@ class Host(object):
     def submit(self, ops):
         """The host's own Live edits go through the same sequencer."""
         self._relay(self._stamp(ops, self.peer))
+
+    def chat(self, text, sender=None):
+        """A chat message from the host (sender None) or a guest: shown here and passed to every other guest."""
+        text = clean_chat(text)
+        if text is None:
+            return
+        who = sender or Member(self.peer, self.name, None)
+        msg = {"type": "chat", "from": {"peer": who.peer, "name": who.name}, "text": text}
+        for member in self.members.values():
+            if member is not sender:  # its author showed it already
+                member.chan.send(msg)
+        self.on_chat(who.name, text, sender is None)
+
+    def _status(self):
+        """Everyone's ping to the host, sent to all at most every few seconds (each guest pings every 5 s)."""
+        now = time.monotonic()
+        if now - self.status_at < PING_SECONDS / 2:
+            return
+        self.status_at = now
+        peers = {m.peer: {"ms": m.ms, "relayed": m.route == "relay"} for m in self.members.values()}
+        for member in self.members.values():
+            member.chan.send({"type": "status", "peers": peers})
+        self.on_status(peers)
 
     async def share(self, path):
         """Make a file on the host's PC available to guests; returns its {hash, name, size}."""
@@ -306,6 +347,8 @@ class Host(object):
                         asyncio.ensure_future(self._serve_get(member, msg["hash"]))
                 elif kind == "nofile":
                     self.owners.get(msg.get("hash"), set()).discard(member.peer)
+                elif kind == "chat" and member.limit.take(1):
+                    self.chat(msg.get("text"), member)
                 elif kind == "set.request" and member.limit.take(1):
                     asyncio.ensure_future(self._send_set(member))
                 elif kind == "ping":
@@ -313,6 +356,9 @@ class Host(object):
                     if member is not None and chan.route() != member.route:
                         member.route = chan.route()
                         log.info("connection to %s: %s", member.name, member.route)
+                    ms = chan.rtt_ms()
+                    member.ms = round(ms) if isinstance(ms, (int, float)) else None
+                    self._status()
         except asyncio.TimeoutError:
             log.info("%s went silent", member.name if member else chan.remote)
         except Exception as e:
@@ -412,8 +458,10 @@ def rules_peer_ok(peer):
 class Guest(object):
     """deliver(stamped ops) hands every op from the host to the local Live bridge."""
 
-    def __init__(self, peer, name, chan, deliver, files=None):
+    def __init__(self, peer, name, chan, deliver, files=None, on_chat=None, on_status=None):
         self.peer, self.name, self.chan, self.deliver, self.files = peer, name, chan, deliver, files
+        self.on_chat = on_chat or log_chat      # (name, text, mine): a chat message to show
+        self.on_status = on_status or (lambda peers: None)  # {peer: {"ms", "relayed"}}: everyone's ping to the host
         self.requested = set()  # hashes we have asked the host for
         self.roster = []
         self.ended = None   # reason the session ended
@@ -451,6 +499,12 @@ class Guest(object):
 
     def submit(self, ops):
         return self.chan.send({"type": "submit", "ops": ops})
+
+    def chat(self, text):
+        text = clean_chat(text)
+        if text is not None:
+            self.chan.send({"type": "chat", "text": text})
+            self.on_chat(clean_name(self.name), text, True)
 
     def report(self, issues):
         """Our Live could not apply these ops: the host passes each on to its author."""
@@ -512,6 +566,10 @@ class Guest(object):
                 elif kind in ("set", "noset") and self.set_reply is not None and not self.set_reply.done():
                     self.set_reply.set_result(msg if kind == "set" and isinstance(msg.get("als"), dict) and
                                               isinstance(msg.get("files"), list) else str(msg.get("reason"))[:200])
+                elif kind == "chat" and isinstance(msg.get("from"), dict) and clean_chat(msg.get("text")):
+                    self.on_chat(clean_name(msg["from"].get("name")), clean_chat(msg.get("text")), False)
+                elif kind == "status" and isinstance(msg.get("peers"), dict):
+                    self.on_status({str(k)[:16]: v for k, v in list(msg["peers"].items())[:50] if isinstance(v, dict)})
                 elif kind == "roster":
                     self.roster = msg.get("peers") or []
                     log.info("in session: %s", ", ".join("%s (%s)" % (p.get("name"), p.get("peer")) for p in self.roster))

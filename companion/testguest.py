@@ -27,6 +27,7 @@ from .session import Guest
 
 HELP = """commands:
   ids                          IDs seen so far (copy them into the commands below)
+  say <message>                send a chat message to everyone in the session
   tempo <bpm>                  set the tempo
   vol <track> <0..1>           track volume          pan <track> <-1..1>    track pan
   mute <track> on|off          track mute
@@ -177,6 +178,8 @@ def parse(line, new_id=lambda: "test.%s" % secrets.token_hex(3), last_track=None
         return (cmd, args[0].lower() == "on")
     if cmd == "sweep" and args:
         return ("sweep", args[0], num(args[1]) if len(args) > 1 else 3.0)
+    if cmd == "say" and args:
+        return ("say", line.split(None, 1)[1].strip())
     if cmd in ("ids", "help", "quit"):
         return (cmd,)
     raise ValueError("unknown command; type help")
@@ -314,7 +317,9 @@ class TestGuest(object):
         cmd = result[0]
         if cmd == "quit":
             return False
-        if cmd == "help":
+        if cmd == "say":
+            self.session.chat(result[1])
+        elif cmd == "help":
             self.out(HELP)
         elif cmd == "ids":
             self.out(self.ids_text())

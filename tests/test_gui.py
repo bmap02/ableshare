@@ -27,14 +27,14 @@ class SessionBox(unittest.TestCase):
 
     def test_the_host_comes_first_and_you_are_marked(self):
         self.assertEqual(parse_roster("bmap (kngm), Tester (u4qh)", "u4qh"),
-                         [("bmap", ["host"]), ("Tester", ["you"])])
-        self.assertEqual(parse_roster("bmap (kngm)", "kngm"), [("bmap", ["host", "you"])])
+                         [("bmap", ["host"], "kngm"), ("Tester", ["you"], "u4qh")])
+        self.assertEqual(parse_roster("bmap (kngm)", "kngm"), [("bmap", ["host", "you"], "kngm")])
         self.assertEqual(parse_roster("", "kngm"), [])
 
     def test_a_name_cannot_fake_extra_people(self):
         name = clean_name("Sam (kngm), Bob")
         self.assertEqual(parse_roster("bmap (kngm), %s (zz9k)" % name, "kngm"),
-                         [("bmap", ["host", "you"]), (name, [])])
+                         [("bmap", ["host", "you"], "kngm"), (name, [], "zz9k")])
         self.assertEqual(clean_name(""), "?")
         self.assertLessEqual(len(clean_name("x" * 100)), 40)
 

@@ -112,6 +112,14 @@ async def run(args, approve=None, on_invite=None, on_ops=None, ui=None):
         await live.stop()
 
 
+def talk(ui):
+    """Chat messages and everyone's ping go to the window's Chat tab and session box (else chat is logged)."""
+    if ui is None:
+        return {}
+    return {"on_chat": lambda name, text, mine: ui.notify("chat", (name, text, mine)),
+            "on_status": lambda peers: ui.notify("pings", peers)}
+
+
 def open_set(live):
     """{"name", "tracks"} of the set open in this Live, or None when Live isn't connected."""
     if live.hello is None:
@@ -163,8 +171,11 @@ async def host(settings, peer, approve, bridge, on_invite=None, live=None, ui=No
                 log.warning("no relay reachable yet: guests on other networks may not get through")
         session = Host(peer, settings["name"], approve, bridge.from_session, Files(),
                        set_info=(lambda: open_set(live)) if live else None,
-                       provide_set=lambda guest, saved: provide_set(live, session.share, ui, guest, saved))
+                       provide_set=lambda guest, saved: provide_set(live, session.share, ui, guest, saved),
+                       **talk(ui))
         bridge.session = session
+        if ui is not None:
+            ui.notify("chat_ready", session.chat)
         invite = net.ticket(endpoint)
         with open(os.path.join(app_dir(), "invite.txt"), "w", encoding="utf-8") as f:
             f.write(invite)
@@ -245,7 +256,7 @@ async def join(settings, peer, ticket, bridge, live=None, ui=None):
     try:
         log.info("connecting to the host...")
         chan = await net.dial(endpoint, ticket)
-        guest = Guest(peer, settings["name"], chan, bridge.from_session, Files())
+        guest = Guest(peer, settings["name"], chan, bridge.from_session, Files(), **talk(ui))
         log.info("connected (%s); waiting for the host to approve you...", chan.route())
         refused = await guest.join()
         if refused:
@@ -253,6 +264,8 @@ async def join(settings, peer, ticket, bridge, live=None, ui=None):
             return
         log.info("joined. In session: %s", ", ".join("%s (%s)" % (p.get("name"), p.get("peer")) for p in guest.roster))
         bridge.session = guest
+        if ui is not None:
+            ui.notify("chat_ready", guest.chat)
         checker = asyncio.ensure_future(get_host_set(guest, live, bridge, ui)) if live else None
         try:
             reason = await guest.run()

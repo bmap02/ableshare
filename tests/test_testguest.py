@@ -26,6 +26,7 @@ class Commands(unittest.TestCase):
         self.assertEqual(parse("vol abcd.x1 0.5"), [{"op": "mixer.set", "track": "abcd.x1", "param": "volume", "value": 0.5}])
         self.assertEqual(parse("pan abcd.x1 -0.2")[0]["param"], "pan")
         self.assertEqual(parse("mute abcd.x1 on")[0]["value"], True)
+        self.assertEqual(parse("say  hi there "), ("say", "hi there"))
         self.assertEqual(parse("param abcd.d1 26 0.8"), [{"op": "param.set", "device": "abcd.d1", "index": 26, "value": 0.8}])
         self.assertEqual(parse("param abcd.d1 Filter Cutoff 0.8"),
                          [{"op": "param.set", "device": "abcd.d1", "index": 0, "name": "Filter Cutoff", "value": 0.8}])
